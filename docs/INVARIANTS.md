@@ -298,7 +298,6 @@ A ctx with no span is returned as it is.
 
 - **Enforced by:** `Inject`, over `proc.WithMetadata`, and `inject`
 - **Guards:** TestInject
-- **Broken on purpose:** `Inject` returned ctx as it was (TestReadme
-  failed too), dropped what ctx carried, left an older trace's
+- **Broken on purpose:** `Inject` returned ctx as it was, dropped what ctx carried, left an older trace's
   `tracestate`, or changed a ctx with no span, or its blank fields left
   with a send: TestInject.

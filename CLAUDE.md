@@ -18,9 +18,7 @@ metadata as OpenTelemetry's carrier, unexported). `otel_test.go` tests it
 from outside, with OpenTelemetry's SDK recording to a
 `tracetest.SpanRecorder` and a `ManualReader` (`setup`), on proc's
 `proctest` clusters; `carrier_internal_test.go` tests the carrier.
-`readme_test.go` is the README's program, `Example` its `main`, and
-`readme_doc_test.go` checks that the README's copy is the same and prints
-what it says. `docs/DESIGN.md` is why each part is as it is, `CHANGES.md`
+`docs/DESIGN.md` is why each part is as it is, `CHANGES.md`
 what changed, release by release, `RELEASING.md` how a release is made,
 and `docs/INVARIANTS.md` what the package promises and the tests that
 guard each promise; `scripts/` checks that map
@@ -39,7 +37,7 @@ and runs mutation testing, whose equivalent mutants are listed in
   `sync.OnceValue`. If a builtin or stdlib function does it, call it.
 - **Dependencies are the standard library, braid.services/proc,
   OpenTelemetry's API and protobuf**; for the tests, OpenTelemetry's
-  SDK, and gRPC, which proc runs on, for the README's program. An application picks its own SDK and exporters. What procotel
+  SDK. An application picks its own SDK and exporters. What procotel
   needs of proc is changed in proc, in github.com/braid-services/proc,
   not worked around here.
 - **Names seen from Go say `procotel`**: the package, and error prefixes
@@ -155,9 +153,7 @@ fails without it. The rules most easily broken:
   processes to run, spans to end or links to settle runs in a bubble and
   calls `synctest.Wait`; one that needs time to pass sleeps inside it. No
   test waits on real time, so there is no nightly stress run: a flake is a
-  bug. `TestReadme` alone runs outside a bubble, as an application would:
-  real nodes over TCP, waiting on a call's answer and on `Stop`, never on
-  time. The bubble's clock stands still, so links that come up in it share
+  bug. The bubble's clock stands still, so links that come up in it share
   an instant (`TestLinkCountersNoticeANewLinkAtTheSameInstant`).
 - **Coverage is at 100% and CI fails below it.**
 - **Mutation testing checks that a test fails when the code changes**, which
