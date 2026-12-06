@@ -285,19 +285,18 @@ sorted.
 
 ## I15 Inject makes the sends made with a ctx children of its span
 
-`Inject` returns ctx with the trace context of its span in the metadata
-it carries, as the hooks' propagator writes it, merged over the rest of
-what ctx carried: a send or call made with it, from a node or from a
-process, over the metadata the process inherited, is a child of that
-span. Every field the propagator's `Fields` lists is written, blank where
-it writes nothing for ctx, so nothing of an older trace context stays,
-such as its `tracestate`, with a propagator that lists every key it
-writes, as W3C's TraceContext and Baggage do; `inject` drops the blank
-ones, so none leaves with a send through these hooks.
+`Inject` returns ctx with what the hooks' propagator writes for it, the
+trace context of its span, merged over the metadata ctx carries: a send
+or call made with it, from a node or from a process, over the metadata
+the process inherited, is a child of that span. A field the propagator
+writes nothing for keeps the value ctx or the process carried, as
+inherited baggage when ctx has none, and as an older trace's
+`tracestate` under a new root, which this map promises nothing against.
 A ctx with no span is returned as it is.
 
-- **Enforced by:** `Inject`, over `proc.WithMetadata`, and `inject`
-- **Guards:** TestInject
-- **Broken on purpose:** `Inject` returned ctx as it was, dropped what ctx carried, left an older trace's
-  `tracestate`, or changed a ctx with no span, or its blank fields left
-  with a send: TestInject.
+- **Enforced by:** `Inject`, over `proc.WithMetadata`
+- **Guards:** TestInject, TestInjectKeepsWhatItDoesNotWrite
+- **Broken on purpose:** `Inject` returned ctx as it was, dropped what ctx
+  carried, or changed a ctx with no span: TestInject. It wrote the
+  propagator's other fields blank, as v0.1.0 did:
+  TestInjectKeepsWhatItDoesNotWrite.

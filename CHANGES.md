@@ -4,6 +4,20 @@ Each release says what broke and how to move, what was added, and what was
 fixed. A change to the names of spans, metrics or attributes, or to what
 they count, is a break: dashboards and alerts read them.
 
+## v0.1.1 (2026-12-06)
+
+### Changed
+
+- `Hooks.Inject` merges what the hooks' propagator writes for ctx over
+  the metadata ctx carries, as proc merges, and no longer writes the
+  propagator's other fields blank: a process's sends keep the baggage it
+  inherited when ctx has none. A field the propagator writes nothing for
+  keeps what ctx or the process carried: a new root keeps an older
+  trace's `tracestate`, and baggage taken out of ctx still leaves as the
+  process inherited it.
+- A propagator's key left blank in a send's metadata, by the application
+  or as inherited, leaves as it is: sends dropped it.
+
 ## v0.1.0 (2026-12-06)
 
 The first release of `braid.services/otel`: OpenTelemetry for

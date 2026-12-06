@@ -78,20 +78,25 @@ dashboard beside other libraries' metrics it reads as this project, where
   hook proc adds compiles here, a no-op until procotel uses it.
 - **`Extract` and `Inject`.** The trace context crosses processes in
   metadata, and only the hooks know the propagator that wrote it.
-  `Extract` reads a message's handling span, for a handler's own spans;
-  `Inject` writes a ctx's span into the metadata sends made with ctx
-  carry, from a node or from a process, in place of what the propagator
-  carried, every field its `Fields` lists blank but those it writes for
-  ctx, which is every key W3C's TraceContext and Baggage write: proc
-  merges metadata, and keeps a key no one overwrites, so an older trace's
-  `tracestate` would stay beside a new `traceparent`. Baggage is replaced
-  too, as the propagator cannot say which of its fields are the span's: a
-  handler starts ctx from `Extract`, which reads the message's baggage
-  with its span. `inject` drops the blank fields from what a send carries,
-  so none leaves through these hooks. A send is then a child of a request's span, or of a
-  handler's own. The
-  carrier they use, proc's metadata as a `propagation.TextMapCarrier`, is
-  not exported: an application that needs it uses these two.
+  `Extract` reads a message's handling span, for a handler's own spans.
+  `Inject` merges what the propagator writes for a ctx, its span's trace
+  context, over the metadata sends made with ctx carry, from a node or
+  from a process, so that a send is a child of a request's span, or of a
+  handler's own. It merges, as proc does, and does not replace: a merge
+  cannot remove a key, so replacing meant writing every field of the
+  propagator, blank where it wrote nothing, and dropping the blanks from
+  what a send carries. That lost the baggage a process inherited when ctx
+  had none, covered only the fields a propagator lists, and worked around
+  proc here. What a merge leaves is a field the propagator writes nothing
+  for, kept as ctx or the process carried it: with a span started from
+  `Extract`'s ctx it agrees with the span, but a new root keeps the older
+  trace's `tracestate`, and baggage taken out of ctx still leaves as the
+  process inherited it. If that matters, a merge that can
+  remove a key is proc's to give. The carrier they use, proc's metadata
+  as a `propagation.TextMapCarrier`, is not exported: an application that
+  needs it uses these two, or OpenTelemetry's `propagation.MapCarrier`
+  over a fresh `proc.Metadata` it passes to `proc.WithMetadata`, never
+  over `MetadataFrom`'s, which proc may share.
 - **`Observe`.** The gauges read from a node's snapshots, which the hooks
   cannot count, and the link counters, whose bookkeeping is easy to get
   wrong. It is apart from `New`, as the hooks are made before the node,
@@ -115,8 +120,8 @@ type. Spans, which a backend samples and stores per trace, carry the PID.
 - **`Carrier`**, proc's metadata as a `propagation.TextMapCarrier`, which
   an application used with a propagator of its own choosing. `Extract`
   and `Inject` use the hooks' propagator, which wrote the metadata, and
-  `Inject` replaces what the metadata carried, which a carrier written
-  into did not.
+  `Inject` writes into a fresh map that proc merges, never into metadata
+  proc may share.
 - **`ObserveLeader`**, v0.17.0's gauges of grpcproc/leader's elections,
   with `AttrCluster` and `AttrRole`. braid has no leader module yet; its
   gauges come with it, here or in leader, starting from v0.17.0's

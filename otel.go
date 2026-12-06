@@ -143,38 +143,29 @@ func (h *Hooks) Extract(ctx context.Context, md proc.Metadata) context.Context {
 	return h.prop.Extract(ctx, carrier(md))
 }
 
-// Inject returns ctx carrying the trace context of its span in its
-// metadata, in place of any it carried: a send or call made with it, from a
-// node or from a process, is a child of that span. Every field of the hooks'
-// propagator, as its Fields lists them, is what it writes for ctx, blank
-// where it writes nothing, its baggage too: in a handler, start ctx from
-// Extract to keep what the message carried. No blank field leaves with a
-// send through these hooks. A ctx with no span is returned as it is; a
-// process's sends are children of the span handling its message without
-// Inject.
+// Inject returns ctx with what the hooks' propagator writes for it, the
+// trace context of its span, merged over the metadata ctx carries, as proc
+// merges that over what a process inherited: a send or call made with it,
+// from a node or from a process, is a child of that span. A field the
+// propagator writes nothing for keeps the value ctx or the process carried:
+// a new root keeps an older trace's tracestate, and baggage taken out of ctx
+// still leaves as the process inherited it. A ctx with no span is returned
+// as it is; a process's sends are children of the span handling its message
+// without Inject.
 func (h *Hooks) Inject(ctx context.Context) context.Context {
 	if !trace.SpanContextFromContext(ctx).IsValid() {
 		return ctx
 	}
 	md := proc.Metadata{}
-	for _, f := range h.prop.Fields() {
-		md[f] = "" // what the span's context leaves unwritten, of an older one, goes
-	}
 	h.prop.Inject(ctx, carrier(md))
 	return proc.WithMetadata(ctx, md)
 }
 
-// inject returns a copy of md with the span context of ctx added, and no
-// propagator field left blank.
+// inject returns a copy of md with the span context of ctx added.
 func (h *Hooks) inject(ctx context.Context, md proc.Metadata) proc.Metadata {
 	out := make(proc.Metadata, len(md)+2) //nomutant:arithmetic-base a capacity hint: a map grows as it needs
 	maps.Copy(out, md)
 	h.prop.Inject(ctx, carrier(out))
-	for _, f := range h.prop.Fields() {
-		if out[f] == "" {
-			delete(out, f) // a blank Inject wrote
-		}
-	}
 	return out
 }
 

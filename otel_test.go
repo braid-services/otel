@@ -841,11 +841,14 @@ func TestInject(t *testing.T) {
 		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
 		a := c.Node("a")
 		tracer := e.tp.Tracer("test")
+		var sunk proc.Metadata // what the relay's send carried
 		sink, _ := a.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
 			for {
-				if _, err := p.Receive(); err != nil {
+				m, err := p.Receive()
+				if err != nil {
 					return err
 				}
+				sunk = m.Metadata
 			}
 		}, proc.WithLabel("sink"))
 		var got proc.Metadata // what the relay's message carried
@@ -860,19 +863,19 @@ func TestInject(t *testing.T) {
 			return sink.Send(e.hooks.Inject(ctx), p, m.Body)
 		}, proc.WithLabel("relay"))
 
-		// The request's span has no tracestate: an older trace's goes.
-		ctx, request := tracer.Start(proc.WithMetadata(t.Context(), proc.Metadata{"k": "v", "tracestate": "old=1"}), "request")
+		ctx, request := tracer.Start(proc.WithMetadata(t.Context(), proc.Metadata{"k": "v"}), "request")
 		ctx = e.hooks.Inject(ctx)
-		if md := proc.MetadataFrom(ctx); md["k"] != "v" || md["traceparent"] == "" || md["tracestate"] != "" {
-			t.Fatalf("metadata %v, want k and the request's trace context alone", md)
+		if md := proc.MetadataFrom(ctx); md["k"] != "v" || md["traceparent"] == "" {
+			t.Fatalf("metadata %v, want k and the request's trace context", md)
 		}
 		if err := relay.Send(ctx, a, wrapperspb.Int64(1)); err != nil {
 			t.Fatal(err)
 		}
 		request.End()
 		synctest.Wait()
-		if _, ok := got["tracestate"]; ok || got["k"] != "v" {
-			t.Errorf("the message carried %v, want k and no blank tracestate", got)
+		// Inject merges: the relay's send keeps what the relay inherited.
+		if got["k"] != "v" || sunk["k"] != "v" {
+			t.Errorf("the relay's message carried %v, its send %v, want k in both", got, sunk)
 		}
 
 		ended := e.spans.Ended()
@@ -895,6 +898,48 @@ func TestInject(t *testing.T) {
 		bare := proc.WithMetadata(t.Context(), proc.Metadata{"k": "v"})
 		if e.hooks.Inject(bare) != bare {
 			t.Errorf("a ctx with no span changed: %v", proc.MetadataFrom(e.hooks.Inject(bare)))
+		}
+	})
+}
+
+// Inject merges: a field the propagator writes nothing for keeps what the
+// process inherited, as baggage when the handler's span has none.
+//
+// Guards I15.
+func TestInjectKeepsWhatItDoesNotWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		h, err := procotel.New(
+			procotel.WithTracerProvider(e.tp),
+			procotel.WithPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{})),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(h)}, "a").Node("a")
+		var sunk proc.Metadata // what the relay's send carried
+		sink, _ := a.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
+			m, err := p.Receive()
+			sunk = m.Metadata
+			return err
+		})
+		var own trace.TraceID // a new root's: Start had no span to go under
+		relay, _ := a.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
+			m, err := p.Receive()
+			if err != nil {
+				return err
+			}
+			ctx, span := e.tp.Tracer("test").Start(p.Context(), "own") // not from Extract: no baggage
+			defer span.End()
+			own = span.SpanContext().TraceID()
+			return sink.Send(h.Inject(ctx), p, m.Body)
+		})
+		if err := relay.Send(proc.WithMetadata(t.Context(), proc.Metadata{"baggage": "k=v"}), a, wrapperspb.Int64(1)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if sunk["baggage"] != "k=v" || !strings.Contains(sunk["traceparent"], own.String()) {
+			t.Fatalf("the relay's send carried %v, want its own span's trace and the baggage it inherited", sunk)
 		}
 	})
 }
