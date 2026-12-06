@@ -7,15 +7,21 @@ activity with OpenTelemetry: a span for every send, call and handled
 message, chained across processes and nodes through the messages'
 metadata, and metrics keyed by process label.
 
-The code is moving here from floatdrop/grpcproc v0.17.0's otel module,
-which is frozen: nothing is fixed there. [`PLAN.md`](PLAN.md) is the plan.
+The code came from floatdrop/grpcproc v0.17.0's otel module, which is
+frozen: nothing is fixed there. [`PLAN.md`](PLAN.md) is the plan.
 Its decisions are settled; its phases say what comes next and when each is
 done. Read it before starting work, and keep it current: an open question
 that is settled moves into the decisions table, and a phase's step that
 changes is changed there first.
 
-The layout and the architecture arrive with the code in Phase 1, and
-`docs/DESIGN.md` with it.
+The package: `otel.go` (the package doc, `New` and its options, `Hooks`
+and its methods, the span and metric names, `Extract`, `ReasonClass`,
+`ErrorType`), `observe.go` (`Observe`, the gauges and link counters read
+from a node's snapshots), `carrier.go` (`Carrier`, proc's metadata as
+OpenTelemetry's carrier). `otel_test.go` tests it from outside, with
+OpenTelemetry's SDK recording to a `tracetest.SpanRecorder` and a
+`ManualReader` (`setup`), on proc's `proctest` clusters. `docs/DESIGN.md`
+is why each part is as it is.
 
 ## Working rules
 
@@ -69,6 +75,44 @@ test -z "$(gofmt -l .)" && go vet ./... && golangci-lint run ./... \
 To work on procotel and proc together, a `go.work` (ignored by git) in
 this directory with `use . ../proc` builds against the proc checkout
 beside it.
+
+## Architecture
+
+**The hooks are the instrumentation.** `Hooks` implements proc's `Hooks`:
+`OnSend` starts a producer span for a send, a client span for a call,
+whose parent is the trace context in the sender's metadata, and injects
+it into a copy of that metadata, which is what leaves; its `Done` ends the
+span, and for a call records the call's duration, with `error.type` from
+`ErrorType` on failure. `OnReceive` starts the span of handling the
+message, a consumer span (a server span for a call) whose parent is the
+sender's span, and returns metadata carrying it, which proc hands to the
+process's own sends while it handles the message: so they become its
+children, with no context threaded through handlers. Its `Done` ends the
+span when the process calls `Receive` again or exits, with an error status
+for an abnormal exit. The other hooks add to counters.
+
+**Metrics are keyed by label, never by PID.** Every metric attribute is
+bounded: the process label, the peer's name, a reason or error class
+(`ReasonClass`, `ErrorType`), a message type. Spans carry the PID.
+
+**Gauges are read, not tracked.** `Observe` registers a callback that reads
+the node's snapshots (`Node.Processes`, `Node.Info`) at each collection:
+processes, mailbox depth and oldest age by label, and per peer and
+direction the messages and bytes links carried. A link's counts start at
+0 and go when it does, so the callback keeps, per peer and direction, the
+link it counted last and its counts then, and adds what each link carried
+since: the counters never go back while the peer is known.
+
+## Testing strategy
+
+- **The SDK records, the tests read.** `setup` gives `New` a tracer
+  provider over a `tracetest.SpanRecorder` and a meter provider over a
+  `ManualReader`; `collect` and `intValue`, `floatValue` and `histCount`
+  read what was recorded.
+- **`proctest` is the cluster.** Nodes in memory, `Kill` and `Restart`; its
+  messages are protobuf's `wrapperspb` types, as proc's test messages are
+  internal to it.
+- **Coverage is measured**, and held at 100% from Phase 2.
 
 ## Tooling caveats
 

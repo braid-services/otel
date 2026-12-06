@@ -15,10 +15,8 @@ deleted; git keeps it.
 
 ## Status
 
-Phase 0 is done (2026-12-06): the repository is on GitHub, CI passes on
-the empty module, and braid.services serves its path, which
-`GOPROXY=direct go list -m braid.services/otel@main` resolves. Phase 1,
-the import, is next.
+Phase 1 is done (2026-12-06): the code is imported, the gate passes, the
+eleven tests run, and coverage is 100%. Phase 2, the safety net, is next.
 
 ## Decisions
 
@@ -92,7 +90,10 @@ Done when:
 - Mutation testing, proc's two passes (gremlins v0.7.0 and
   `scripts/mutate.sh`), with `testdata/mutation/equivalent.txt`, and the
   weekly job.
-- The nightly stress run, if a test waits on real time (D5).
+- The tests wait in a `testing/synctest` bubble (D5): the import's wait
+  on real time, 20 to 100ms sleeps for spans to end and metrics to land,
+  which a loaded runner can outlast. A test that cannot gets the nightly
+  stress run.
 - Coverage at 100%, and CI fails below it.
 
 Done when: every invariant has a guard, both passes leave no unexplained
@@ -110,9 +111,22 @@ removed one a line in `CHANGES.md` saying how to move.
    `ErrorType`, exported for an application's own metrics; and `Observe`.
 2. Fix what v0.17.0 let through, and what proc v0.1.0 changed beside it,
    each with a test and a section of the map, as the import's review finds
-   it. Known already: `ReasonClass` and `ErrorType` know grpcproc's reasons
-   and errors, not proc's: a dead letter's `denied` and `mailbox full`,
-   and a send a peer's `Policy` refused.
+   it. Known already:
+   - the link counters forget a peer whose link broke without a backoff,
+     as `Node.Info` lists no link for it then, and count it from 0 when
+     it comes back: they go back, which `Observe`'s doc says they do not;
+   - a handling span ends with an error status for any exit but a normal
+     one, a node's `shutdown` included, which `ReasonClass` counts as no
+     error;
+   - `braid.mailbox.wait` records a 0 for every `Down` and `Exited`, which
+     wait nowhere, as proc's `Waited` says;
+   - `ErrorType` gives `other` for proc's `ErrNodeStopped`;
+   - `braid.messages.sent` counts a call whose ctx was done before it
+     left, as proc runs `OnSend` first, though nothing was sent;
+   - `braid.links.up` and `braid.links.down` count sessions, as proc's
+     hooks run per session, not links, as their descriptions say;
+   - a call's span says `messaging.operation.type=call`, which
+     OpenTelemetry's messaging conventions do not define.
 3. `CHANGES.md` for v0.1.0: how to move from
    `github.com/floatdrop/grpcproc/otel` v0.17.0, the release that goes
    with grpcproc v0.17.0, from which proc's notes start, and what was
