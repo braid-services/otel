@@ -4,7 +4,7 @@ Each release says what broke and how to move, what was added, and what was
 fixed. A change to the names of spans, metrics or attributes, or to what
 they count, is a break: dashboards and alerts read them.
 
-## v0.1.0 (unreleased)
+## v0.1.0 (2026-12-06)
 
 The first release of `braid.services/otel`: OpenTelemetry for
 braid.services/proc. A span for every send, call and handled message,

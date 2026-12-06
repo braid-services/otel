@@ -8,11 +8,7 @@ message, chained across processes and nodes through the messages'
 metadata, and metrics keyed by process label.
 
 The code came from floatdrop/grpcproc v0.17.0's otel module, which is
-frozen: nothing is fixed there. [`PLAN.md`](PLAN.md) is the plan.
-Its decisions are settled; its phases say what comes next and when each is
-done. Read it before starting work, and keep it current: an open question
-that is settled moves into the decisions table, and a phase's step that
-changes is changed there first.
+frozen: nothing is fixed there.
 
 The package: `otel.go` (the package doc, `New` and its options, `Hooks`
 and its methods, the span and metric names, `Extract` and `Inject`,
@@ -24,9 +20,10 @@ from outside, with OpenTelemetry's SDK recording to a
 `proctest` clusters; `carrier_internal_test.go` tests the carrier.
 `readme_test.go` is the README's program, `Example` its `main`, and
 `readme_doc_test.go` checks that the README's copy is the same and prints
-what it says. `docs/DESIGN.md`
-is why each part is as it is, and `docs/INVARIANTS.md` what the package
-promises and the tests that guard each promise; `scripts/` checks that map
+what it says. `docs/DESIGN.md` is why each part is as it is, `CHANGES.md`
+what changed, release by release, `RELEASING.md` how a release is made,
+and `docs/INVARIANTS.md` what the package promises and the tests that
+guard each promise; `scripts/` checks that map
 and runs mutation testing, whose equivalent mutants are listed in
 `testdata/mutation/equivalent.txt`.
 
@@ -41,7 +38,7 @@ and runs mutation testing, whose equivalent mutants are listed in
   `slices.Contains`, `slices.SortFunc`, `maps.Keys`, `cmp.Or`, `errors.Join`,
   `sync.OnceValue`. If a builtin or stdlib function does it, call it.
 - **Dependencies are the standard library, braid.services/proc,
-  OpenTelemetry's API and protobuf** (D4); for the tests, OpenTelemetry's
+  OpenTelemetry's API and protobuf**; for the tests, OpenTelemetry's
   SDK, and gRPC, which proc runs on, for the README's program. An application picks its own SDK and exporters. What procotel
   needs of proc is changed in proc, in github.com/braid-services/proc,
   not worked around here.

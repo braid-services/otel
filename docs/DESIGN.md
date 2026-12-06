@@ -106,6 +106,19 @@ dashboard beside other libraries' metrics it reads as this project, where
 
 A process is spawned and exits all the time, so a metric keyed by PID
 would grow with every process ever run. Metrics are keyed by label
-(`proc.WithLabel`, by default the message type), and every other
+(`proc.WithLabel`, by default the Go type of its messages), and every other
 attribute is bounded: a peer's name, a reason or error class, a message
 type. Spans, which a backend samples and stores per trace, carry the PID.
+
+## What went
+
+- **`Carrier`**, proc's metadata as a `propagation.TextMapCarrier`, which
+  an application used with a propagator of its own choosing. `Extract`
+  and `Inject` use the hooks' propagator, which wrote the metadata, and
+  `Inject` replaces what the metadata carried, which a carrier written
+  into did not.
+- **`ObserveLeader`**, v0.17.0's gauges of grpcproc/leader's elections,
+  with `AttrCluster` and `AttrRole`. braid has no leader module yet; its
+  gauges come with it, here or in leader, starting from v0.17.0's
+  `otel/leader.go` and `otel/leader_test.go`, and the "Leader elections"
+  of its `otel/README.md`.
