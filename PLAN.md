@@ -117,9 +117,9 @@ removed one a line in `CHANGES.md` saying how to move.
 2. Fix what v0.17.0 let through, and what proc v0.1.0 changed beside it,
    each with a test and a section of the map, as the import's review finds
    it. Known already:
-   - the link counters forget a peer whose link broke without a backoff,
-     as `Node.Info` lists no link for it then, and count it from 0 when
-     it comes back: they go back, which `Observe`'s doc says they do not;
+   - (fixed) the link counters forgot a peer whose link broke without a
+     backoff, as `Node.Info` lists no link for it then, and counted it
+     from 0 when it came back;
    - a handling span ends with an error status for any exit but a normal
      one, a node's `shutdown` included, which `ReasonClass` counts as no
      error;

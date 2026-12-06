@@ -25,7 +25,7 @@ written or changed then, and fails with the edit.
 - [I07](#i07-no-metric-carries-a-pid): No metric carries a PID
 - [I08](#i08-the-counters-count-what-the-hooks-are-told): The counters count what the hooks are told
 - [I09](#i09-observes-gauges-read-the-nodes-processes-by-label): Observe's gauges read the node's processes, by label
-- [I10](#i10-the-link-counters-never-go-back-while-the-peer-is-listed): The link counters never go back while the peer is listed
+- [I10](#i10-the-link-counters-never-go-back): The link counters never go back
 - [I11](#i11-new-takes-the-providers-and-the-propagator-once): New takes the providers and the propagator once
 - [I12](#i12-an-instrument-that-cannot-be-made-fails-new-or-observe): An instrument that cannot be made fails New or Observe
 - [I13](#i13-spans-name-what-they-are-about): Spans name what they are about
@@ -169,32 +169,35 @@ any of them (`braid.mailbox.oldest`).
 - **Broken on purpose:** processes were not counted, a label's depth or
   oldest was its last process's, or oldest was not observed: TestMetrics.
 
-## I10 The link counters never go back while the peer is listed
+## I10 The link counters never go back
 
 `braid.link.messages` and `braid.link.bytes`, per peer and direction, add
 up what each link carried at the collections that saw it: a collection
 with nothing carried since adds nothing, a link that breaks keeps what it
-added, and a new link to the peer adds from 0. A new link is known by
-when it came up, or, come up at the same instant, as in a synctest bubble
-or on a coarse clock, by fewer messages or fewer bytes than the last. A
-peer backed off from, with no link, is skipped: it has no counters of its
-own, and the peers after it are counted. A peer that `Node.Info` no
-longer lists is forgotten, and counts from 0 if it comes back, which no
-test guards: the counters go back then, and the next change deletes it.
+added, a peer that `Node.Info` lists no more keeps its counters, and a new
+link to the peer adds from 0. A new link is known by when it came up, or,
+come up at the same instant, as in a synctest bubble or on a coarse clock,
+by fewer messages or fewer bytes than the last. A peer backed off from,
+with no link, is skipped: it has no counters of its own, and the peers
+after it are counted.
 
 - **Enforced by:** `Observe`'s `totals`, keyed by peer and direction,
-  each with the link it counted last and its counts then
+  each with the link it counted last and its counts then, and never
+  pruned
 - **Guards:** TestLinkCountersNeverGoBack,
+  TestLinkCountersKeepAPeerNoLongerListed,
   TestLinkCountersSkipAPeerWithNoLink,
   TestLinkCountersNoticeANewLinkAtTheSameInstant
 - **Broken on purpose:** each collection counted each link from 0:
   TestLinkCountersNeverGoBack, TestLinkCountersSkipAPeerWithNoLink. The
-  counters were the current link's counts, or a listed peer was
-  forgotten: TestLinkCountersNeverGoBack,
-  TestLinkCountersNoticeANewLinkAtTheSameInstant. A new link with more
-  traffic than the old was taken for it: TestLinkCountersNeverGoBack.
-  Every link counted as inbound: all three and TestMetrics. A peer backed
-  off from was counted, or ended the count of the links after it:
+  counters were the current link's counts: TestLinkCountersNeverGoBack,
+  TestLinkCountersKeepAPeerNoLongerListed,
+  TestLinkCountersNoticeANewLinkAtTheSameInstant. A peer `Node.Info`
+  listed no more was forgotten, as v0.17.0 did:
+  TestLinkCountersKeepAPeerNoLongerListed. A new link with more traffic
+  than the old was taken for it: TestLinkCountersNeverGoBack. Every link
+  counted as inbound: all four and TestMetrics. A peer backed off from
+  was counted, or ended the count of the links after it:
   TestLinkCountersSkipAPeerWithNoLink. Fewer messages, or fewer bytes, at
   the same instant did not make a new link:
   TestLinkCountersNoticeANewLinkAtTheSameInstant.

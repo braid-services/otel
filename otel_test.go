@@ -462,7 +462,10 @@ func TestLinkCountersNeverGoBack(t *testing.T) {
 		}
 		call := func() {
 			t.Helper()
-			remote, _ := c.Node("b").Spawn(echo)
+			remote, err := c.Node("b").Spawn(echo)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if _, err := remote.Call[*wrapperspb.Int64Value](t.Context(), a, wrapperspb.Int64(1)); err != nil {
 				t.Fatal(err)
 			}
@@ -497,6 +500,53 @@ func TestLinkCountersNeverGoBack(t *testing.T) {
 	})
 }
 
+// A peer whose link broke, which a node that does not back off from it
+// lists no more, keeps its counters, and a new link adds to them.
+//
+// Guards I10.
+func TestLinkCountersKeepAPeerNoLongerListed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		c := proctest.New(t, "a", "b")
+		a := c.Node("a")
+		reg, err := e.hooks.Observe(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = reg.Unregister() }()
+		call := func() {
+			t.Helper()
+			remote, err := c.Node("b").Spawn(anything)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := remote.Call[*wrapperspb.Int64Value](t.Context(), a, wrapperspb.Int64(1)); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		call()
+		call()
+		before, _ := counted(t, e.reader, "b")
+		c.Kill("b")
+		synctest.Wait()
+		if links := a.Info().Links; len(links) != 0 {
+			t.Fatalf("links %+v, want none", links)
+		}
+		if gone, _ := counted(t, e.reader, "b"); gone != before {
+			t.Fatalf("with b listed no more, %v, want %v", gone, before)
+		}
+		time.Sleep(time.Second) // the next link comes up at another instant
+		c.Restart("b")
+		call()
+		now, _ := carried(t, a, "b")
+		want := traffic{before.messages + now.messages, before.bytes + now.bytes}
+		if after, _ := counted(t, e.reader, "b"); after != want {
+			t.Fatalf("after a new link, %v, want %v: %v before, and the new link's %v", after, want, before, now)
+		}
+	})
+}
+
 // A peer with no link, backed off from, has no link counters, and the
 // peers after it in the node's snapshot are counted all the same.
 //
@@ -523,7 +573,10 @@ func TestLinkCountersSkipAPeerWithNoLink(t *testing.T) {
 		if links := a.Info().Links; len(links) != 1 || links[0].Peer.Name != "b" || links[0].State != proc.LinkDown {
 			t.Fatalf("links %+v, want b's, backed off from", links)
 		}
-		remote, _ := c.Node("c").Spawn(anything)
+		remote, err := c.Node("c").Spawn(anything)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if _, err := remote.Call[*wrapperspb.Int64Value](t.Context(), a, wrapperspb.Int64(1)); err != nil {
 			t.Fatal(err)
 		}
@@ -565,7 +618,10 @@ func TestLinkCountersNoticeANewLinkAtTheSameInstant(t *testing.T) {
 				defer func() { _ = reg.Unregister() }()
 				calls := func(bodies []proto.Message) {
 					t.Helper()
-					remote, _ := c.Node("b").Spawn(anything)
+					remote, err := c.Node("b").Spawn(anything)
+					if err != nil {
+						t.Fatal(err)
+					}
 					for _, body := range bodies {
 						if _, err := remote.Call[*wrapperspb.Int64Value](t.Context(), a, body); err != nil {
 							t.Fatal(err)

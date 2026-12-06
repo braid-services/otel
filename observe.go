@@ -3,7 +3,6 @@ package procotel
 import (
 	"context"
 	"errors"
-	"slices"
 	"sync"
 	"time"
 
@@ -15,11 +14,11 @@ import (
 // Observe registers gauges read from node's snapshots at each collection:
 // processes, mailbox depth and oldest message age per label, and counters of
 // traffic per peer and direction. Those add up what each link to the peer
-// had carried at the collections that saw it, so they never go back when a
-// link breaks; what a link carries after the last collection before it
-// breaks is not counted. A peer this node has neither a link to nor backs
-// off from is forgotten, and counts from 0 if it comes back. Unregister the
-// returned registration when the node stops.
+// had carried at the collections that saw it, so they never go back, though
+// links break; what a link carries after the last collection before it
+// breaks is not counted, and a peer's counters stay for as long as the
+// registration, one series each way for every peer ever linked to.
+// Unregister the returned registration when the node stops.
 func (h *Hooks) Observe(node *proc.Node) (metric.Registration, error) {
 	var errs []error
 	processes := h.gauge(&errs, "braid.processes", "Live processes, by label.", "{process}")
@@ -43,7 +42,7 @@ func (h *Hooks) Observe(node *proc.Node) (metric.Registration, error) {
 	}
 	// A link's counts start at 0 and go when it does; the counters add up
 	// what each link carried since the last collection, by peer and
-	// direction, so they never go back.
+	// direction, and keep every peer seen, so they never go back.
 	type way struct{ peer, dir string }
 	type traffic struct {
 		link              time.Time // the link counted last, by when it came up
@@ -72,13 +71,7 @@ func (h *Hooks) Observe(node *proc.Node) (metric.Registration, error) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		links := node.Info().Links
-		for w := range totals {
-			if !slices.ContainsFunc(links, func(l proc.LinkInfo) bool { return l.Peer.Name == w.peer }) {
-				delete(totals, w)
-			}
-		}
-		for _, l := range links {
+		for _, l := range node.Info().Links {
 			if l.State != proc.LinkUp {
 				continue // a peer backed off from: no link, no traffic
 			}

@@ -117,7 +117,7 @@ processes, mailbox depth and oldest age by label, and per peer and
 direction the messages and bytes links carried. A link's counts start at
 0 and go when it does, so the callback keeps, per peer and direction, the
 link it counted last and its counts then, and adds what each link carried
-since: the counters never go back while the peer is known.
+since, and keeps every peer seen: the counters never go back.
 
 ## Invariants that are easy to break
 
