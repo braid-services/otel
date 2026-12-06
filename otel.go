@@ -8,9 +8,22 @@
 //	reg, err := h.Observe(node) // gauges from snapshots
 //	defer reg.Unregister()
 //
-// Inside a handler, h.Extract(ctx, m.Metadata) is a context whose span is the
-// one handling m, for the handler's own spans (a database call, an HTTP
-// request).
+// A send's span is a child of the span in the sender's metadata, and the
+// span of handling a message is in what the process's own sends inherit
+// while it handles it, so a trace follows a message across processes and
+// nodes with no context threaded through handlers. Inside a handler,
+// h.Extract(ctx, m.Metadata) is a context whose span is the one handling m,
+// for the handler's own spans (a database call, an HTTP request);
+// h.Inject(ctx) makes the sends made with ctx children of its span, from a
+// node or from a process.
+//
+// The spans are send <type>, call <type> and process <type>, <type> the
+// message's full protobuf name, and process proc.Down and process
+// proc.Exited. The metrics are named braid.*, and none carries a PID.
+//
+// OpenTelemetry's global propagator carries nothing until one is set with
+// otel.SetTextMapPropagator: with it unset, and no WithPropagator, no span
+// has a parent across a send.
 package procotel
 
 import (
@@ -81,7 +94,9 @@ type Hooks struct {
 var _ proc.Hooks = (*Hooks)(nil)
 
 // New creates the instruments. With no options it uses the global meter and
-// tracer providers and the global propagator, read once, now.
+// tracer providers and the global propagator as they are when it is called;
+// OpenTelemetry's defaults forward to the first ones set, so a later
+// otel.Set* reaches the hooks only if it is the first.
 func New(opts ...Option) (*Hooks, error) {
 	c := config{meters: otel.GetMeterProvider(), tracers: otel.GetTracerProvider(), prop: otel.GetTextMapPropagator()}
 	for _, o := range opts {
@@ -104,16 +119,16 @@ func New(opts ...Option) (*Hooks, error) {
 		errs = append(errs, err)
 		return m
 	}
-	h.sent = counter("braid.messages.sent", "Messages and calls sent, by the sender's label.", "{message}")
-	h.received = counter("braid.messages.received", "Messages taken from mailboxes, by the receiver's label.", "{message}")
+	h.sent = counter("braid.messages.sent", "Sends and calls made, failed ones included, by the sender's label.", "{message}")
+	h.received = counter("braid.messages.received", "Messages, calls, Downs and Exiteds taken from mailboxes, by the receiver's label.", "{message}")
 	h.spawned = counter("braid.processes.spawned", "Processes started, by label.", "{process}")
 	h.exited = counter("braid.processes.exited", "Processes ended, by label and reason class.", "{process}")
 	h.deadLetters = counter("braid.dead_letters", "Messages that could not be delivered, by reason and message type.", "{message}")
-	h.linksUp = counter("braid.links.up", "Links established, by peer.", "{link}")
-	h.linksDown = counter("braid.links.down", "Links lost, by peer.", "{link}")
+	h.linksUp = counter("braid.links.up", "Sessions begun with a peer, its first link either way up, by peer.", "{session}")
+	h.linksDown = counter("braid.links.down", "Sessions ended with a peer, declared down, by peer.", "{session}")
 	h.membersUp = counter("braid.members.up", "Members listed anew or changed, by name.", "{member}")
 	h.membersDown = counter("braid.members.down", "Members listed no more, by name.", "{member}")
-	h.mailboxWait = seconds("braid.mailbox.wait", "How long a message waited in the mailbox.")
+	h.mailboxWait = seconds("braid.mailbox.wait", "How long a message or call waited in the mailbox, by the receiver's label.")
 	h.handling = seconds("braid.process.duration", "How long a process spent on one message, until its next Receive.")
 	h.callDuration = seconds("braid.call.duration", "Call latency seen by the caller, with error.type on failure.")
 	if err := errors.Join(errs...); err != nil {
@@ -125,14 +140,41 @@ func New(opts ...Option) (*Hooks, error) {
 // Extract returns ctx carrying the trace context in md. With a Msg's
 // Metadata it is the span handling that message.
 func (h *Hooks) Extract(ctx context.Context, md proc.Metadata) context.Context {
-	return h.prop.Extract(ctx, Carrier(md))
+	return h.prop.Extract(ctx, carrier(md))
 }
 
-// inject returns a copy of md with the span context of ctx added.
+// Inject returns ctx carrying the trace context of its span in its
+// metadata, in place of any it carried: a send or call made with it, from a
+// node or from a process, is a child of that span. Every field of the hooks'
+// propagator, as its Fields lists them, is what it writes for ctx, blank
+// where it writes nothing, its baggage too: in a handler, start ctx from
+// Extract to keep what the message carried. No blank field leaves with a
+// send through these hooks. A ctx with no span is returned as it is; a
+// process's sends are children of the span handling its message without
+// Inject.
+func (h *Hooks) Inject(ctx context.Context) context.Context {
+	if !trace.SpanContextFromContext(ctx).IsValid() {
+		return ctx
+	}
+	md := proc.Metadata{}
+	for _, f := range h.prop.Fields() {
+		md[f] = "" // what the span's context leaves unwritten, of an older one, goes
+	}
+	h.prop.Inject(ctx, carrier(md))
+	return proc.WithMetadata(ctx, md)
+}
+
+// inject returns a copy of md with the span context of ctx added, and no
+// propagator field left blank.
 func (h *Hooks) inject(ctx context.Context, md proc.Metadata) proc.Metadata {
 	out := make(proc.Metadata, len(md)+2) //nomutant:arithmetic-base a capacity hint: a map grows as it needs
 	maps.Copy(out, md)
-	h.prop.Inject(ctx, Carrier(out))
+	h.prop.Inject(ctx, carrier(out))
+	for _, f := range h.prop.Fields() {
+		if out[f] == "" {
+			delete(out, f) // a blank Inject wrote
+		}
+	}
 	return out
 }
 
@@ -166,7 +208,8 @@ func (h *Hooks) OnSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.D
 		trace.WithSpanKind(kind),
 		trace.WithAttributes(
 			attribute.String("messaging.system", "braid"),
-			attribute.String("messaging.operation.type", op),
+			attribute.String("messaging.operation.type", "send"),
+			attribute.String("messaging.operation.name", op),
 			attribute.String("messaging.destination.name", destination(s)),
 			AttrMessageType.String(typ), label, AttrRemote.Bool(s.Remote),
 			AttrPID.String(s.From.String()),
@@ -195,33 +238,35 @@ func (h *Hooks) OnReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, 
 	start := time.Now()
 	label := metric.WithAttributes(AttrLabel.String(r.Label))
 	h.received.Add(context.Background(), 1, label)
-	h.mailboxWait.Record(context.Background(), r.Waited.Seconds(), label)
 
-	typ, kind := typeOf(r.Body), trace.SpanKindConsumer
+	var typ string
+	var about []attribute.KeyValue // what the span says of a Down, an Exited or a message
+	kind := trace.SpanKindConsumer
 	switch {
 	case r.Down != nil:
 		typ = "proc.Down"
+		about = []attribute.KeyValue{AttrReason.String(r.Down.Reason), attribute.String("braid.down.pid", r.Down.PID.String())}
 	case r.Exited != nil:
 		typ = "proc.Exited"
-	}
-	if r.Call {
-		kind = trace.SpanKindServer
+		about = []attribute.KeyValue{AttrReason.String(r.Exited.Reason), attribute.String("braid.exited.pid", r.Exited.PID.String())}
+	default: // a message or a call, which waited in the mailbox
+		typ = typeOf(r.Body)
+		h.mailboxWait.Record(context.Background(), r.Waited.Seconds(), label)
+		about = []attribute.KeyValue{attribute.Float64("braid.mailbox.wait", r.Waited.Seconds())}
+		if r.Call {
+			kind = trace.SpanKindServer
+		}
 	}
 	ctx, span := h.tracer.Start(h.Extract(context.Background(), md), "process "+typ,
 		trace.WithSpanKind(kind),
 		trace.WithAttributes(
 			attribute.String("messaging.system", "braid"),
 			attribute.String("messaging.operation.type", "process"),
+			attribute.String("messaging.operation.name", "process"),
 			AttrMessageType.String(typ), AttrLabel.String(r.Label),
 			AttrPID.String(r.PID.String()),
-			attribute.Float64("braid.mailbox.wait", r.Waited.Seconds()),
-		))
-	switch {
-	case r.Down != nil:
-		span.SetAttributes(AttrReason.String(r.Down.Reason), attribute.String("braid.down.pid", r.Down.PID.String()))
-	case r.Exited != nil:
-		span.SetAttributes(AttrReason.String(r.Exited.Reason), attribute.String("braid.exited.pid", r.Exited.PID.String()))
-	}
+		),
+		trace.WithAttributes(about...))
 	return h.inject(ctx, md), func(err error) {
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
@@ -277,9 +322,17 @@ func ReasonClass(reason string) string {
 	return "error"
 }
 
-// ErrorType maps a send or call error to a bounded set, for error.type.
+// ErrorType maps a send or call error to a bounded set, for error.type. A
+// handler's error is remote, whatever its text, but for ErrTooLarge's, which
+// proc answers a reply too large to carry with.
 func ErrorType(err error) string {
+	// First: a RemoteError's Is matches any error of its text.
+	if _, ok := errors.AsType[*proc.RemoteError](err); ok && !errors.Is(err, proc.ErrTooLarge) {
+		return "remote"
+	}
 	switch {
+	case errors.Is(err, proc.ErrNodeStopped):
+		return "stopped"
 	case errors.Is(err, proc.ErrNoProc):
 		return "noproc"
 	case errors.Is(err, proc.ErrType):
@@ -296,9 +349,6 @@ func ErrorType(err error) string {
 		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
-	}
-	if _, ok := errors.AsType[*proc.RemoteError](err); ok {
-		return "remote"
 	}
 	return "other"
 }

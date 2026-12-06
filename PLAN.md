@@ -15,13 +15,18 @@ deleted; git keeps it.
 
 ## Status
 
-Phase 2 is done (2026-12-06): `docs/INVARIANTS.md` maps fourteen
-promises, each with its guards, which 70 breaks on purpose confirmed; the
-tests run in synctest bubbles; coverage is 100% and CI fails below it;
-gremlins leaves no survivor, and go-mutesting two, in the loop that
-forgets a peer `Node.Info` no longer lists, which Phase 3's first fix
-deletes, pushed with this, so that no weekly run sees them. Phase 3, the
-audit, is next.
+Phases 3 and 4 are done (2026-12-06). Every exported identifier is kept
+for a reason `docs/DESIGN.md` gives, or gone (`Carrier`) with a line in
+`CHANGES.md`, which also says how to move from v0.17.0; `Inject` is new.
+The known list below is fixed or described, and the reviews found more:
+`Inject`'s stale `tracestate` and its blank fields, a handler's error
+classed by its text, and a reply too large to carry classed `remote`. The
+map has fifteen promises, which 84 breaks confirm; coverage is 100%, and
+neither mutation pass leaves a survivor. The README's program is
+`readme_test.go`, which `TestReadme` runs and compares with the README;
+the package doc says how a trace forms and that the global propagator
+carries nothing until set; the site's Observability page links the
+module, published with the release. Phase 5, the release, is next.
 
 ## Decisions
 
@@ -30,9 +35,10 @@ audit, is next.
 | D1 | Module `braid.services/otel`, package `procotel` at its root, instrumentation scope `braid.services/otel`. The repository is github.com/braid-services/otel, and braid.services serves the import path | An application imports it beside OpenTelemetry's `go.opentelemetry.io/otel`, package `otel`, and the two names do not mix. The site's `src/modules.ts` lists the module, as a prerelease until v0.1.0, and `src/content/strands.ts` no longer does |
 | D2 | Hooks and snapshots only: the spans and metrics of proc's `Hooks`, and `Observe`'s gauges read from a node's snapshots. `ObserveLeader`, the gauges of grpcproc/leader's elections, is not imported | braid has no leader module: the roadmap lists leader after otel. Its gauges come with it (After: leader) |
 | D3 | Fresh history: one import commit naming floatdrop/grpcproc@v0.17.0 | The rationale in v0.17.0's `otel/README.md`, how a span chain forms with no context threaded through handlers, and why no metric carries a PID, moves into this repository's `docs/DESIGN.md` as it is needed |
-| D4 | Dependencies: the standard library, braid.services/proc, OpenTelemetry's API (`go.opentelemetry.io/otel` and its `metric` and `trace` modules) and protobuf, which proc's `Hooks` take; for the tests, OpenTelemetry's SDK | An application's build compiles OpenTelemetry's API, and the SDK and exporters it chooses. Not braid.services/actor: `ReasonClass` names actor's `max restarts` by its string, as v0.17.0 named cron's and leader's. What procotel needs of proc is changed in proc, not worked around here |
+| D4 | Dependencies: the standard library, braid.services/proc, OpenTelemetry's API (`go.opentelemetry.io/otel` and its `metric` and `trace` modules) and protobuf, which proc's `Hooks` take; for the tests, OpenTelemetry's SDK, and gRPC, which proc runs on, for the README's program | An application's build compiles OpenTelemetry's API, and the SDK and exporters it chooses. Not braid.services/actor: `ReasonClass` names actor's `max restarts` by its string, as v0.17.0 named cron's and leader's. What procotel needs of proc is changed in proc, not worked around here |
 | D5 | Verification as in proc, actor and etcd: coverage at 100%, mutation testing in their two passes, and an invariant map of what the package promises. The tests' clusters are proc's `proctest`, in memory | A test that waits on time waits in a `testing/synctest` bubble, as proc's do; one that cannot gets the nightly stress run, as etcd's tests do |
 | D6 | The first tag is v0.1.0, and requires proc v0.1.0 or later | Never tag a version not meant to exist, as the proxy keeps it |
+| D7 | Span and metric names say `braid.` where v0.17.0's said `grpcproc.` (`braid.messages.sent`, `braid.label`), and spans `messaging.system=braid`; the spans of a `Down` and an `Exited` name proc's Go types, `process proc.Down`. Settles Q1 | It reads as this project on a dashboard beside other libraries' metrics, where `proc.` would read as the host's processes. Applied at the import, so no release carries `grpcproc.`; `CHANGES.md` lists the renames |
 
 ## Open questions
 
@@ -41,7 +47,8 @@ settles it, and moves to the decisions once settled.
 
 | # | Question | Default | Settled in |
 |---|---|---|---|
-| Q1 | What do the spans and metrics call proc? v0.17.0's names start `grpcproc.` (`grpcproc.messages.sent`, `grpcproc.label`), and its spans say `messaging.system=grpcproc` | `braid.`, applied at the import, so no release carries `grpcproc.`: it reads as this project on a dashboard beside other libraries' metrics, where `proc.` reads as the host's processes | Phase 3 |
+
+None is open: Q1, the names, is D7.
 
 ## Phase 0: bootstrap
 
@@ -120,17 +127,18 @@ removed one a line in `CHANGES.md` saying how to move.
    - (fixed) the link counters forgot a peer whose link broke without a
      backoff, as `Node.Info` lists no link for it then, and counted it
      from 0 when it came back;
-   - a handling span ends with an error status for any exit but a normal
-     one, a node's `shutdown` included, which `ReasonClass` counts as no
-     error;
-   - `braid.mailbox.wait` records a 0 for every `Down` and `Exited`, which
-     wait nowhere, as proc's `Waited` says;
-   - `ErrorType` gives `other` for proc's `ErrNodeStopped`;
-   - `braid.messages.sent` counts a call whose ctx was done before it
-     left, as proc runs `OnSend` first, though nothing was sent;
-   - `braid.links.up` and `braid.links.down` count sessions, as proc's
-     hooks run per session, not links, as their descriptions say;
-   - a call's span says `messaging.operation.type=call`, which
+   - (kept, `docs/DESIGN.md` says why) a handling span ends with an error
+     status for any exit but a normal one, a node's `shutdown` included;
+   - (fixed) `braid.mailbox.wait` recorded a 0 for every `Down` and
+     `Exited`, whose wait proc does not measure, its `Waited` 0;
+   - (fixed) `ErrorType` gave `other` for proc's `ErrNodeStopped`;
+   - (described) `braid.messages.sent` counts a call whose ctx was done
+     before it left, as proc runs `OnSend` first: its description says
+     failed ones are counted;
+   - (described) `braid.links.up` and `braid.links.down` count sessions,
+     as proc's hooks run per session, not links, as their descriptions
+     said;
+   - (fixed) a call's span said `messaging.operation.type=call`, which
      OpenTelemetry's messaging conventions do not define.
 3. `CHANGES.md` for v0.1.0: how to move from
    `github.com/floatdrop/grpcproc/otel` v0.17.0, the release that goes

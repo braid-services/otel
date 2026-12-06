@@ -15,12 +15,16 @@ that is settled moves into the decisions table, and a phase's step that
 changes is changed there first.
 
 The package: `otel.go` (the package doc, `New` and its options, `Hooks`
-and its methods, the span and metric names, `Extract`, `ReasonClass`,
-`ErrorType`), `observe.go` (`Observe`, the gauges and link counters read
-from a node's snapshots), `carrier.go` (`Carrier`, proc's metadata as
-OpenTelemetry's carrier). `otel_test.go` tests it from outside, with
-OpenTelemetry's SDK recording to a `tracetest.SpanRecorder` and a
-`ManualReader` (`setup`), on proc's `proctest` clusters. `docs/DESIGN.md`
+and its methods, the span and metric names, `Extract` and `Inject`,
+`ReasonClass`, `ErrorType`), `observe.go` (`Observe`, the gauges and link
+counters read from a node's snapshots), `carrier.go` (`carrier`, proc's
+metadata as OpenTelemetry's carrier, unexported). `otel_test.go` tests it
+from outside, with OpenTelemetry's SDK recording to a
+`tracetest.SpanRecorder` and a `ManualReader` (`setup`), on proc's
+`proctest` clusters; `carrier_internal_test.go` tests the carrier.
+`readme_test.go` is the README's program, `Example` its `main`, and
+`readme_doc_test.go` checks that the README's copy is the same and prints
+what it says. `docs/DESIGN.md`
 is why each part is as it is, and `docs/INVARIANTS.md` what the package
 promises and the tests that guard each promise; `scripts/` checks that map
 and runs mutation testing, whose equivalent mutants are listed in
@@ -38,7 +42,7 @@ and runs mutation testing, whose equivalent mutants are listed in
   `sync.OnceValue`. If a builtin or stdlib function does it, call it.
 - **Dependencies are the standard library, braid.services/proc,
   OpenTelemetry's API and protobuf** (D4); for the tests, OpenTelemetry's
-  SDK. An application picks its own SDK and exporters. What procotel
+  SDK, and gRPC, which proc runs on, for the README's program. An application picks its own SDK and exporters. What procotel
   needs of proc is changed in proc, in github.com/braid-services/proc,
   not worked around here.
 - **Names seen from Go say `procotel`**: the package, and error prefixes
@@ -105,7 +109,10 @@ sender's span, and returns metadata carrying it, which proc hands to the
 process's own sends while it handles the message: so they become its
 children, with no context threaded through handlers. Its `Done` ends the
 span when the process calls `Receive` again or exits, with an error status
-for an abnormal exit. The other hooks add to counters.
+for an abnormal exit. The other hooks add to counters. `Extract` reads a
+message's span from its metadata, for a handler's own spans; `Inject`
+writes a ctx's span into the metadata sends made with ctx carry, which
+proc merges over what a process inherited.
 
 **Metrics are keyed by label, never by PID.** Every metric attribute is
 bounded: the process label, the peer's name, a reason or error class
@@ -151,7 +158,9 @@ fails without it. The rules most easily broken:
   processes to run, spans to end or links to settle runs in a bubble and
   calls `synctest.Wait`; one that needs time to pass sleeps inside it. No
   test waits on real time, so there is no nightly stress run: a flake is a
-  bug. The bubble's clock stands still, so links that come up in it share
+  bug. `TestReadme` alone runs outside a bubble, as an application would:
+  real nodes over TCP, waiting on a call's answer and on `Stop`, never on
+  time. The bubble's clock stands still, so links that come up in it share
   an instant (`TestLinkCountersNoticeANewLinkAtTheSameInstant`).
 - **Coverage is at 100% and CI fails below it.**
 - **Mutation testing checks that a test fails when the code changes**, which

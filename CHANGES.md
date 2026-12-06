@@ -6,6 +6,58 @@ they count, is a break: dashboards and alerts read them.
 
 ## v0.1.0 (unreleased)
 
+The first release of `braid.services/otel`: OpenTelemetry for
+braid.services/proc. A span for every send, call and handled message,
+chained across processes and nodes through the messages' metadata, and
+metrics keyed by process label.
+
+It is pre-1.0: a minor release may break the API or the names, and its
+notes say how to move. It requires proc v0.1.0.
+
+### Moving from floatdrop/grpcproc/otel v0.17.0
+
+The package is `github.com/floatdrop/grpcproc/otel` at v0.17.0, the
+release that goes with grpcproc v0.17.0, moved onto proc. To move:
+
+- **Imports.** Import `braid.services/otel` where you imported
+  `github.com/floatdrop/grpcproc/otel`; its package is `procotel`, where
+  it was `grpcprocotel`. braid.services/proc replaces grpcproc, whose own
+  moves [its notes](https://github.com/braid-services/proc/blob/v0.1.0/CHANGES.md)
+  list. `New`, its options, `Observe` and `Extract` are as they were.
+- **Names say `braid`.** Every metric and attribute named `grpcproc.` is
+  named `braid.`: `braid.messages.sent`, `braid.label`, and so on, which
+  the Prometheus exporter writes `braid_messages_sent_total`,
+  `braid_label`. Spans say `messaging.system=braid`, and those of a `Down`
+  and an `Exited` are `process proc.Down` and `process proc.Exited`. The
+  instrumentation scope is `braid.services/otel`. Change dashboards,
+  alerts and Views to match.
+- **A call's span says `messaging.operation.type=send`**, which
+  OpenTelemetry's messaging conventions define, where it said `call`;
+  every span says `messaging.operation.name`, `send`, `call` or
+  `process`, and a call's is a client span, as before.
+- **`Carrier` is gone.** `Hooks.Extract` reads a message's span, as
+  before, and the new `Hooks.Inject` writes a ctx's span into the
+  metadata a send carries, with the hooks' own propagator.
+- **`ObserveLeader` is gone**, with `AttrCluster` and `AttrRole`: braid
+  has no leader module yet, and its gauges come with it.
+- **`ReasonClass` knows proc's reasons**: `killed`, `name lost` and
+  `name conflict`, which proc does not have, are classed `error` now, as
+  any reason it does not know.
+- **`ErrorType` says `stopped`** for proc's `ErrNodeStopped`, which was
+  `other`, and for a link failed by it as the node stops, which was
+  `noconnection`: alerts on those classes of `error.type` change.
+- **`braid.links.up` and `braid.links.down` count sessions**, in
+  `{session}`: proc's hooks run when a session with a peer begins and
+  ends, not for every link, as their descriptions said.
+
+### Added
+
+- `Hooks.Inject(ctx)`: a ctx whose metadata carries what the hooks'
+  propagator writes for it in place of what it carried, so that a send or
+  call made with it, from a node or from a process, is its span's child.
+  In a handler, start ctx from `Extract` to keep what the message
+  carried, its baggage too.
+
 ### Fixed
 
 - The link counters, `braid.link.messages` and `braid.link.bytes`, forgot
@@ -13,3 +65,16 @@ they count, is a break: dashboards and alerts read them.
   node does not back off from the peer, and counted it from 0 when it came
   back: they went back, which backends read as a reset. A peer's counters
   are now kept for as long as `Observe`'s registration.
+- `ErrorType` classes a handler's error as `remote` whatever its text:
+  it was classed by any of proc's errors of the same text, as
+  `RemoteError` matches them, so a handler that returned `ErrNoProc`'s
+  error was `noproc`. `ErrTooLarge`'s text is still `too_large`: proc
+  answers with it a reply too large to carry.
+- `braid.mailbox.wait`, and the handling span's `braid.mailbox.wait`,
+  recorded a wait of 0 for every `Down` and `Exited`, whose wait proc
+  does not measure: they record a message's and a call's wait only.
+- The descriptions of `braid.messages.sent` and
+  `braid.messages.received` say what they count: sends and calls made,
+  failed ones included, as proc runs `OnSend` before a call whose ctx is
+  done fails; and every item taken from a mailbox, `Down`s and `Exited`s
+  included.

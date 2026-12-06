@@ -29,7 +29,8 @@ written or changed then, and fails with the edit.
 - [I11](#i11-new-takes-the-providers-and-the-propagator-once): New takes the providers and the propagator once
 - [I12](#i12-an-instrument-that-cannot-be-made-fails-new-or-observe): An instrument that cannot be made fails New or Observe
 - [I13](#i13-spans-name-what-they-are-about): Spans name what they are about
-- [I14](#i14-carrier-is-procs-metadata): Carrier is proc's metadata
+- [I14](#i14-the-carrier-is-procs-metadata): The carrier is proc's metadata
+- [I15](#i15-inject-makes-the-sends-made-with-a-ctx-children-of-its-span): Inject makes the sends made with a ctx children of its span
 
 ## I01 A send's span is the parent of the span that handles the message
 
@@ -104,13 +105,17 @@ when it failed.
 A `Down` or an `Exited` taken from the mailbox has a handling span,
 `process proc.Down` or `process proc.Exited`, with the reason
 (`braid.reason`) and the PID that exited (`braid.down.pid`,
-`braid.exited.pid`).
+`braid.exited.pid`). proc measures no wait for it, its `Waited` 0, so
+neither its span nor `braid.mailbox.wait` records one.
 
-- **Enforced by:** `OnReceive`'s cases for `r.Down` and `r.Exited`
+- **Enforced by:** `OnReceive`'s cases for `r.Down` and `r.Exited`, and
+  its default, a message's, which alone records the wait
 - **Guards:** TestDownIsTraced, TestExitedIsTraced
-- **Broken on purpose:** a `Down` was named by its body's type, or had no
-  reason: TestDownIsTraced. An `Exited` was named by its body's type, or
-  had no PID: TestExitedIsTraced.
+- **Broken on purpose:** a `Down` was named by its body's type, had no
+  reason, or its span a wait: TestDownIsTraced. An `Exited` was named by
+  its body's type, or had no PID: TestExitedIsTraced. Both recorded a
+  wait in `braid.mailbox.wait`, as v0.17.0 did: TestDownIsTraced,
+  TestExitedIsTraced.
 
 ## I06 The hooks never modify the metadata they are given
 
@@ -129,7 +134,11 @@ remote, an exit's reason class, a dead letter's reason as proc gives it, a
 message type, a peer's name, a direction, an error class. `ReasonClass`
 maps an exit reason onto the well-known reasons, `panic` or `error`;
 `ErrorType` maps an error onto its fixed set, a busy link as `busy`
-though it is a lost connection too, and a handler's error as `remote`.
+though it is a lost connection too, a stopped node's as `stopped`, a link
+failed by it too, and a handler's error as `remote`, whatever its text,
+though proc's `RemoteError` matches any error of the same text: all but
+`ErrTooLarge`'s, which proc answers a reply too large to carry with, and
+which is `too_large`.
 
 - **Enforced by:** the attributes each hook and `Observe` give,
   `ReasonClass` and `ErrorType`
@@ -137,19 +146,23 @@ though it is a lost connection too, and a handler's error as `remote`.
 - **Broken on purpose:** exits were counted by their raw reason:
   TestMetrics. Received messages, or sent ones, were counted by PID too:
   TestMetrics, TestCallSpansAndDuration. A panic or an error was its own
-  class: TestClassification, TestMetrics. A busy link was `noconnection`:
+  class: TestClassification, TestMetrics. A busy link was `noconnection`,
+  or a stopped node's error `other`, as v0.17.0 had it:
   TestClassification. A handler's error was `other`: TestClassification,
-  TestCallSpansAndDuration.
+  TestCallSpansAndDuration. A handler's error with a sentinel's text was
+  classed by the sentinel, as v0.17.0 had it, or a reply too large to
+  carry `remote`: TestClassification.
 
 ## I08 The counters count what the hooks are told
 
 Each hook adds to its counter: `braid.processes.spawned` by label,
 `braid.processes.exited` by label and reason class, `braid.dead_letters`
 by reason and message type, `braid.messages.sent` by the sender's label,
-whether a call and whether remote, `braid.messages.received` by label
-with its wait in `braid.mailbox.wait`, `braid.links.up` and
-`braid.links.down` by peer, `braid.members.up` and `braid.members.down`
-by name.
+whether a call and whether remote, failed ones included,
+`braid.messages.received`, every item taken from a mailbox, by label, a
+message's or a call's wait in `braid.mailbox.wait`, `braid.links.up` and
+`braid.links.down`, the sessions with a peer begun and ended, by peer,
+`braid.members.up` and `braid.members.down` by name.
 
 - **Enforced by:** each hook
 - **Guards:** TestMetrics
@@ -206,7 +219,8 @@ after it are counted.
 
 With no options, `New` reads the global meter and tracer providers and the
 global propagator, once: globals set later do not reach the hooks it
-made. `WithMeterProvider`, `WithTracerProvider` and `WithPropagator` take
+made, but for the first ones set, to which OpenTelemetry's defaults
+forward. `WithMeterProvider`, `WithTracerProvider` and `WithPropagator` take
 their place.
 
 - **Enforced by:** `New`, and `Hooks`' `meter`, `tracer` and `prop`,
@@ -235,28 +249,56 @@ that failed, joined, and no hooks or registration.
 
 A send's span is `send <type>`, a call's `call <type>`, a handling span
 `process <type>`, the type the message's full protobuf name. Each carries
-`messaging.system=braid`, `messaging.operation.type`,
-`braid.message.type`, `braid.label`, and `braid.pid`, a send's the
-sender's. A send's carries `braid.remote` and
+`messaging.system=braid`, `messaging.operation.type`, `send` for a send
+and a call, as OpenTelemetry's messaging conventions define no call, and
+`process` for a handling span, `messaging.operation.name`, `send`, `call`
+or `process`, `braid.message.type`, `braid.label`, and `braid.pid`, a
+send's the sender's. A send's carries `braid.remote` and
 `messaging.destination.name`, a name as `{name@node}` for a send to a
-name, else the PID.
+name, else the PID; a message's or a call's handling span, how long it
+waited in the mailbox, `braid.mailbox.wait`. A send with no body, of a nil
+`proto.Message` interface, names no type.
 
 - **Enforced by:** `OnSend`, `OnReceive`, `typeOf`, `destination`
 - **Guards:** TestTraceChainsAcrossProcessesAndNodes,
-  TestDestinationByName
+  TestDestinationByName, TestCallSpansAndDuration, TestNilBody
 - **Broken on purpose:** a send to a name named the PID:
   TestDestinationByName. A span's name had no type:
-  TestTraceChainsAcrossProcessesAndNodes and 2 others. A send's span
-  carried the target's PID, or `messaging.system=grpcproc`:
-  TestTraceChainsAcrossProcessesAndNodes.
+  TestTraceChainsAcrossProcessesAndNodes and 3 others. A send's span
+  carried the target's PID, or `messaging.system=grpcproc`, or a handling
+  span no `messaging.operation.name`:
+  TestTraceChainsAcrossProcessesAndNodes. A call said
+  `messaging.operation.type=call`, as v0.17.0 did:
+  TestCallSpansAndDuration. A nil body panicked: TestNilBody. A message's
+  handling span had no wait: TestTraceChainsAcrossProcessesAndNodes.
 
-## I14 Carrier is proc's metadata
+## I14 The carrier is proc's metadata
 
-`Carrier` reads and writes proc's metadata as OpenTelemetry's propagators
-read and write a carrier, and lists its keys sorted.
+`carrier`, unexported, reads and writes proc's metadata as
+OpenTelemetry's propagators read and write a carrier, and lists its keys
+sorted.
 
-- **Enforced by:** `Carrier`'s `Get`, `Set` and `Keys`
+- **Enforced by:** `carrier`'s `Get`, `Set` and `Keys`
 - **Guards:** TestCarrier
-- **Broken on purpose:** `Get` read nothing: TestCarrier,
-  TestTraceChainsAcrossProcessesAndNodes. `Keys` was unsorted:
-  TestCarrier.
+- **Broken on purpose:** `Get` read nothing: TestCarrier and 2 others.
+  `Keys` was unsorted: TestCarrier.
+
+## I15 Inject makes the sends made with a ctx children of its span
+
+`Inject` returns ctx with the trace context of its span in the metadata
+it carries, as the hooks' propagator writes it, merged over the rest of
+what ctx carried: a send or call made with it, from a node or from a
+process, over the metadata the process inherited, is a child of that
+span. Every field the propagator's `Fields` lists is written, blank where
+it writes nothing for ctx, so nothing of an older trace context stays,
+such as its `tracestate`, with a propagator that lists every key it
+writes, as W3C's TraceContext and Baggage do; `inject` drops the blank
+ones, so none leaves with a send through these hooks.
+A ctx with no span is returned as it is.
+
+- **Enforced by:** `Inject`, over `proc.WithMetadata`, and `inject`
+- **Guards:** TestInject
+- **Broken on purpose:** `Inject` returned ctx as it was (TestReadme
+  failed too), dropped what ctx carried, left an older trace's
+  `tracestate`, or changed a ctx with no span, or its blank fields left
+  with a send: TestInject.

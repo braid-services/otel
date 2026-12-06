@@ -18,7 +18,9 @@ import (
 // links break; what a link carries after the last collection before it
 // breaks is not counted, and a peer's counters stay for as long as the
 // registration, one series each way for every peer ever linked to.
-// Unregister the returned registration when the node stops.
+// Unregister the returned registration when the node stops. Observe one
+// node per meter provider: two nodes' gauges of a label, or link counters
+// of a peer, would be one series.
 func (h *Hooks) Observe(node *proc.Node) (metric.Registration, error) {
 	var errs []error
 	processes := h.gauge(&errs, "braid.processes", "Live processes, by label.", "{process}")

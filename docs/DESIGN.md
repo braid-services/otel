@@ -39,6 +39,69 @@ counters stay for as long as the registration, as a counter that dropped
 a peer, and took it up again at 0, would have gone back too; they are as
 many as the peers ever linked to, as the hooks' counters by peer are.
 
+## A handling span's status
+
+A handling span ends with an error status when the process exits other
+than normally, its description the reason: a node's `shutdown` too, and a
+reason a supervisor or a scheduler gives, as the message's handling did
+not finish. The reason class (`ReasonClass`), which tells a dashboard a
+`shutdown` from an error, is on `braid.processes.exited`, as the trace
+of one message is no place to count exits.
+
+## OpenTelemetry's messaging conventions
+
+The spans follow OpenTelemetry's semantic conventions for messaging where
+they apply. `messaging.operation.type` is one the conventions define:
+`send` for a send and a call, `process` for handling a message.
+`messaging.operation.name` says which proc's operation it was, `send`,
+`call` or `process`, and the span's kind tells a call, a client span,
+from a send, a producer span. `messaging.destination.name` is where the
+message went, a name as `{name@node}`, else the PID. What the conventions
+have no attribute for is under `braid.`: the label, the PID, whether the
+target is remote, how long a message waited in the mailbox.
+
+## Names say braid
+
+Span and metric names, and attributes the conventions do not define,
+start with `braid.`, and spans say `messaging.system=braid`. On a
+dashboard beside other libraries' metrics it reads as this project, where
+`proc.` would read as the host's processes. The span of a `Down` or an
+`Exited`, which no protobuf type names, is `process proc.Down` or
+`process proc.Exited`, after the Go type a handler sees.
+
+## What is exported, and why
+
+- **`Hooks`, `New`, `WithMeterProvider`, `WithTracerProvider`,
+  `WithPropagator`.** The instrumentation, made once with the providers
+  and propagator it uses, the global ones by default, as OpenTelemetry's
+  instrumentation libraries are. `Hooks` embeds proc's `NopHooks`, so a
+  hook proc adds compiles here, a no-op until procotel uses it.
+- **`Extract` and `Inject`.** The trace context crosses processes in
+  metadata, and only the hooks know the propagator that wrote it.
+  `Extract` reads a message's handling span, for a handler's own spans;
+  `Inject` writes a ctx's span into the metadata sends made with ctx
+  carry, from a node or from a process, in place of what the propagator
+  carried, every field its `Fields` lists blank but those it writes for
+  ctx, which is every key W3C's TraceContext and Baggage write: proc
+  merges metadata, and keeps a key no one overwrites, so an older trace's
+  `tracestate` would stay beside a new `traceparent`. Baggage is replaced
+  too, as the propagator cannot say which of its fields are the span's: a
+  handler starts ctx from `Extract`, which reads the message's baggage
+  with its span. `inject` drops the blank fields from what a send carries,
+  so none leaves through these hooks. A send is then a child of a request's span, or of a
+  handler's own. The
+  carrier they use, proc's metadata as a `propagation.TextMapCarrier`, is
+  not exported: an application that needs it uses these two.
+- **`Observe`.** The gauges read from a node's snapshots, which the hooks
+  cannot count, and the link counters, whose bookkeeping is easy to get
+  wrong. It is apart from `New`, as the hooks are made before the node,
+  which takes them in its `Config`.
+- **`ScopeName` and the `Attr` keys.** The names a View or a test refers
+  to from Go: to drop an attribute, say `braid.peer`, or rename an
+  instrument.
+- **`ReasonClass` and `ErrorType`.** The bounded classes the metrics use,
+  for an application's own metrics of the same exits and errors.
+
 ## The label is the unit
 
 A process is spawned and exits all the time, so a metric keyed by PID

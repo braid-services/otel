@@ -9,12 +9,12 @@ import (
 	"braid.services/proc"
 )
 
-// Carrier adapts proc.Metadata to OpenTelemetry propagation, the way
+// carrier adapts proc.Metadata to OpenTelemetry propagation, the way
 // propagation.HeaderCarrier adapts HTTP headers.
-type Carrier proc.Metadata
+type carrier proc.Metadata
 
-var _ propagation.TextMapCarrier = Carrier(nil)
+var _ propagation.TextMapCarrier = carrier(nil)
 
-func (c Carrier) Get(key string) string { return c[key] }
-func (c Carrier) Set(key, value string) { c[key] = value }
-func (c Carrier) Keys() []string        { return slices.Sorted(maps.Keys(c)) }
+func (c carrier) Get(key string) string { return c[key] }
+func (c carrier) Set(key, value string) { c[key] = value }
+func (c carrier) Keys() []string        { return slices.Sorted(maps.Keys(c)) }

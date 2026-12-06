@@ -33,6 +33,7 @@ import (
 
 type env struct {
 	hooks  *procotel.Hooks
+	tp     *sdktrace.TracerProvider // for a test's own spans
 	spans  *tracetest.SpanRecorder
 	reader *sdkmetric.ManualReader
 }
@@ -41,15 +42,16 @@ func setup(t *testing.T) env {
 	t.Helper()
 	spans := tracetest.NewSpanRecorder()
 	reader := sdkmetric.NewManualReader()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
 	h, err := procotel.New(
-		procotel.WithTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))),
+		procotel.WithTracerProvider(tp),
 		procotel.WithMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))),
 		procotel.WithPropagator(propagation.TraceContext{}),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return env{hooks: h, spans: spans, reader: reader}
+	return env{hooks: h, tp: tp, spans: spans, reader: reader}
 }
 
 // echo replies N+1 to calls of N, errors on N < 0, returns "boom" on
@@ -162,9 +164,11 @@ func TestTraceChainsAcrossProcessesAndNodes(t *testing.T) {
 		}{
 			{send1, "messaging.system", "braid"}, {proc2, "messaging.system", "braid"},
 			{send2, "messaging.operation.type", "send"}, {proc2, "messaging.operation.type", "process"},
+			{send2, "messaging.operation.name", "send"}, {proc2, "messaging.operation.name", "process"},
 			{send2, "braid.message.type", "google.protobuf.Int64Value"}, {proc2, "braid.message.type", "google.protobuf.Int64Value"},
 			{send2, "braid.pid", relay.PID().String()}, {proc2, "braid.pid", sink.PID().String()},
 			{proc1, "braid.remote", ""}, {send1, "braid.remote", "false"},
+			{proc2, "braid.mailbox.wait", "0"}, // the bubble's clock stands still
 		}
 		for _, w := range want {
 			if got := attr(w.s, w.key); got != w.value {
@@ -183,7 +187,7 @@ func attr(s sdktrace.ReadOnlySpan, key string) string {
 	return ""
 }
 
-// Guards I01, I04, I07.
+// Guards I01, I04, I07, I13.
 func TestCallSpansAndDuration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := setup(t)
@@ -218,6 +222,11 @@ func TestCallSpansAndDuration(t *testing.T) {
 		}
 		if ok.SpanKind() != trace.SpanKindClient || attr(failed, "error.type") != "remote" || len(failed.Events()) == 0 {
 			t.Fatalf("ok=%v failed=%v %v", ok.SpanKind(), failed.Attributes(), failed.Events())
+		}
+		// A call is a send to OpenTelemetry's messaging conventions, which
+		// name no call.
+		if attr(ok, "messaging.operation.type") != "send" || attr(ok, "messaging.operation.name") != "call" {
+			t.Fatalf("call attrs %v", ok.Attributes())
 		}
 		server := span(t, e.spans.Ended(), "process google.protobuf.Int64Value", "echo")
 		if server.SpanKind() != trace.SpanKindServer {
@@ -674,6 +683,14 @@ func TestDownIsTraced(t *testing.T) {
 		if attr(s, "braid.reason") != "stop" || s.Status().Code != codes.Error {
 			t.Fatalf("%v %v", s.Attributes(), s.Status())
 		}
+		// proc measures no wait for a Down: its Waited is 0.
+		rm := collect(t, e.reader)
+		if attr(s, "braid.mailbox.wait") != "" || histCount(rm, "braid.mailbox.wait", procotel.AttrLabel.String("watcher")) != 0 {
+			t.Fatalf("a Down's mailbox wait recorded: %v", s.Attributes())
+		}
+		if n := intValue(rm, "braid.messages.received", procotel.AttrLabel.String("watcher")); n != 1 {
+			t.Fatalf("%d taken from the watcher's mailbox, want the Down", n)
+		}
 	})
 }
 
@@ -699,8 +716,11 @@ func TestExitedIsTraced(t *testing.T) {
 		<-got
 		synctest.Wait()
 		s := span(t, e.spans.Ended(), "process proc.Exited", "linker")
-		if attr(s, "braid.reason") != "stop" || attr(s, "braid.exited.pid") != ep.PID().String() {
+		if attr(s, "braid.reason") != "stop" || attr(s, "braid.exited.pid") != ep.PID().String() || attr(s, "braid.mailbox.wait") != "" {
 			t.Fatalf("%v", s.Attributes())
+		}
+		if n := histCount(collect(t, e.reader), "braid.mailbox.wait", procotel.AttrLabel.String("linker")); n != 0 {
+			t.Fatalf("an Exited's mailbox wait recorded, %d", n)
 		}
 	})
 }
@@ -720,27 +740,24 @@ func TestClassification(t *testing.T) {
 	}
 	errs := map[error]string{
 		proc.ErrNoProc: "noproc", proc.ErrType: "type", proc.ErrMailboxFull: "mailbox_full", proc.ErrTooLarge: "too_large",
+		fmt.Errorf("sending: %w", proc.ErrNodeStopped):                  "stopped",
 		&proc.LinkError{Peer: "b", Err: errors.New("x")}:                "noconnection",
 		&proc.LinkError{Peer: "b", Err: proc.ErrLinkBusy, Unsent: true}: "busy",
 		context.DeadlineExceeded:                                        "timeout", context.Canceled: "canceled",
 		fmt.Errorf("wrapped: %w", &proc.RemoteError{Msg: "m"}): "remote",
+		// A handler's error is remote, though it has a sentinel's text.
+		&proc.RemoteError{Msg: proc.ErrNodeStopped.Error()}: "remote",
+		&proc.RemoteError{Msg: proc.ErrNoProc.Error()}:      "remote",
+		// proc answers a reply too large to carry so.
+		&proc.RemoteError{Msg: proc.ErrTooLarge.Error()}: "too_large",
+		// A link failed by the local node stopping is stopped.
+		&proc.LinkError{Peer: "b", Err: proc.ErrNodeStopped}: "stopped",
 		errors.New("encode"): "other",
 	}
 	for in, want := range errs {
 		if got := procotel.ErrorType(in); got != want {
 			t.Errorf("ErrorType(%v) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-// Guards I14.
-func TestCarrier(t *testing.T) {
-	c := procotel.Carrier{}
-	for _, k := range []string{"j", "i", "h", "g", "f", "e", "d", "c", "b", "a"} {
-		c.Set(k, k+k)
-	}
-	if c.Get("a") != "aa" || c.Get("zz") != "" || fmt.Sprint(c.Keys()) != "[a b c d e f g h i j]" {
-		t.Fatalf("%v, keys %v", c, c.Keys())
 	}
 }
 
@@ -799,6 +816,87 @@ func TestHooksCopyMetadata(t *testing.T) {
 	if sent["k"] != "v" || sent["traceparent"] == "" || got["k"] != "v" || got["traceparent"] == "" || got["traceparent"] == sent["traceparent"] {
 		t.Errorf("sent %v, received %v", sent, got)
 	}
+}
+
+// A send of a nil proto.Message interface reaches OnSend with no body: its
+// span names no type, and the hook does not panic.
+//
+// Guards I13.
+func TestNilBody(t *testing.T) {
+	e := setup(t)
+	_, done := e.hooks.OnSend(proc.SendInfo{}, nil)
+	done(nil)
+	if s := span(t, e.spans.Ended(), "send ", ""); attr(s, "braid.message.type") != "" {
+		t.Fatalf("%v", s.Attributes())
+	}
+}
+
+// Inject makes the sends made with a ctx children of its span: from a node,
+// and from a process, over the span handling its message.
+//
+// Guards I15.
+func TestInject(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
+		a := c.Node("a")
+		tracer := e.tp.Tracer("test")
+		sink, _ := a.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
+			for {
+				if _, err := p.Receive(); err != nil {
+					return err
+				}
+			}
+		}, proc.WithLabel("sink"))
+		var got proc.Metadata // what the relay's message carried
+		relay, _ := a.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
+			m, err := p.Receive()
+			if err != nil {
+				return err
+			}
+			got = m.Metadata
+			ctx, load := tracer.Start(e.hooks.Extract(p.Context(), m.Metadata), "load")
+			defer load.End()
+			return sink.Send(e.hooks.Inject(ctx), p, m.Body)
+		}, proc.WithLabel("relay"))
+
+		// The request's span has no tracestate: an older trace's goes.
+		ctx, request := tracer.Start(proc.WithMetadata(t.Context(), proc.Metadata{"k": "v", "tracestate": "old=1"}), "request")
+		ctx = e.hooks.Inject(ctx)
+		if md := proc.MetadataFrom(ctx); md["k"] != "v" || md["traceparent"] == "" || md["tracestate"] != "" {
+			t.Fatalf("metadata %v, want k and the request's trace context alone", md)
+		}
+		if err := relay.Send(ctx, a, wrapperspb.Int64(1)); err != nil {
+			t.Fatal(err)
+		}
+		request.End()
+		synctest.Wait()
+		if _, ok := got["tracestate"]; ok || got["k"] != "v" {
+			t.Errorf("the message carried %v, want k and no blank tracestate", got)
+		}
+
+		ended := e.spans.Ended()
+		var load sdktrace.ReadOnlySpan
+		for _, s := range ended {
+			if s.Name() == "load" {
+				load = s
+			}
+		}
+		if load == nil {
+			t.Fatal("the relay's own span never ended")
+		}
+		if s := span(t, ended, "send google.protobuf.Int64Value", ""); s.Parent().SpanID() != request.SpanContext().SpanID() {
+			t.Errorf("the node's send is not a child of the request")
+		}
+		if s := span(t, ended, "send google.protobuf.Int64Value", "relay"); s.Parent().SpanID() != load.SpanContext().SpanID() {
+			t.Errorf("the relay's send is not a child of its own span")
+		}
+		// A ctx with no span is returned as it is.
+		bare := proc.WithMetadata(t.Context(), proc.Metadata{"k": "v"})
+		if e.hooks.Inject(bare) != bare {
+			t.Errorf("a ctx with no span changed: %v", proc.MetadataFrom(e.hooks.Inject(bare)))
+		}
+	})
 }
 
 // A handling span ends when the process calls Receive again, with no error,
