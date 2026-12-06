@@ -21,7 +21,10 @@ from a node's snapshots), `carrier.go` (`Carrier`, proc's metadata as
 OpenTelemetry's carrier). `otel_test.go` tests it from outside, with
 OpenTelemetry's SDK recording to a `tracetest.SpanRecorder` and a
 `ManualReader` (`setup`), on proc's `proctest` clusters. `docs/DESIGN.md`
-is why each part is as it is.
+is why each part is as it is, and `docs/INVARIANTS.md` what the package
+promises and the tests that guard each promise; `scripts/` checks that map
+and runs mutation testing, whose equivalent mutants are listed in
+`testdata/mutation/equivalent.txt`.
 
 ## Working rules
 
@@ -61,15 +64,28 @@ is why each part is as it is.
 
 ```sh
 go test -race -count=1 ./...                         # the suite; always with -race
+go test -race -count=1 -run '^TestMetrics$' .        # one test
 go vet ./... && golangci-lint run ./...              # lint (config in .golangci.yml)
 test -z "$(gofmt -l .)"                              # formatting gate
+(c=$(mktemp -d) && trap 'rm -rf "$c"' EXIT && GOCACHE=$c go run github.com/go-gremlins/gremlins/cmd/gremlins@v0.7.0 unleash --exclude-files '/' --timeout-min 60s --threshold-efficacy 100 .)  # mutation: operators flipped, in a throwaway GOCACHE
+ALLOW=testdata/mutation/equivalent.txt scripts/mutate.sh . /tmp/mutation  # mutation: statements and branches removed (go-mutesting, see the script)
+scripts/invariants.sh                                # every invariant of docs/INVARIANTS.md has a guard
 ```
 
 The gate, as CI runs it. Run it before committing:
 
 ```sh
 test -z "$(gofmt -l .)" && go vet ./... && golangci-lint run ./... \
-  && go test -race -count=1 ./...
+  && scripts/invariants.sh && go test -race -count=1 ./...
+```
+
+Then coverage, which must stay at 100%: the check lists the statements no
+test runs, and prints nothing when there are none (`go tool cover`'s total
+is rounded).
+
+```sh
+go test -count=1 -coverprofile=coverage.out -coverpkg=. . >/dev/null \
+  && awk 'NR > 1 && $2 > 0 { runs[$1] += $NF } END { for (b in runs) if (runs[b] == 0) print b }' coverage.out
 ```
 
 To work on procotel and proc together, a `go.work` (ignored by git) in
@@ -103,16 +119,52 @@ direction the messages and bytes links carried. A link's counts start at
 link it counted last and its counts then, and adds what each link carried
 since: the counters never go back while the peer is known.
 
+## Invariants that are easy to break
+
+[`docs/INVARIANTS.md`](docs/INVARIANTS.md) lists what the package
+promises, a section each (`I01`, `I02`, ...): the code that keeps it, and
+the tests that failed when it was broken on purpose. Each such test says
+so above its func, `// Guards I07.`, and `scripts/invariants.sh` fails CI
+when an invariant has none, or its section's **Guards** item and the
+marked tests differ: a new promise comes with its section and a test that
+fails without it. The rules most easily broken:
+
+- The hooks never modify the metadata they are given (I06): proc may share
+  it, so `inject` writes into a copy.
+- No metric carries a PID (I07): an attribute of a metric is bounded, and
+  a new one is added to the test's list of bounded keys only if it is.
+- The link counters never go back (I10): a link's counts start at 0 and go
+  when it does, so `Observe` adds what each link carried since it last saw
+  it, and tells a new link by when it came up or by counts that went back.
+
 ## Testing strategy
 
 - **The SDK records, the tests read.** `setup` gives `New` a tracer
   provider over a `tracetest.SpanRecorder` and a meter provider over a
-  `ManualReader`; `collect` and `intValue`, `floatValue` and `histCount`
-  read what was recorded.
+  `ManualReader`; `collect` and `intValue`, `floatValue`, `histCount` and
+  `counted` read what was recorded, and `bounded` checks that every data
+  point's attributes are bounded.
 - **`proctest` is the cluster.** Nodes in memory, `Kill` and `Restart`; its
   messages are protobuf's `wrapperspb` types, as proc's test messages are
   internal to it.
-- **Coverage is measured**, and held at 100% from Phase 2.
+- **Deterministic time is `testing/synctest`.** A test that waits for
+  processes to run, spans to end or links to settle runs in a bubble and
+  calls `synctest.Wait`; one that needs time to pass sleeps inside it. No
+  test waits on real time, so there is no nightly stress run: a flake is a
+  bug. The bubble's clock stands still, so links that come up in it share
+  an instant (`TestLinkCountersNoticeANewLinkAtTheSameInstant`).
+- **Coverage is at 100% and CI fails below it.**
+- **Mutation testing checks that a test fails when the code changes**, which
+  coverage cannot. Weekly (`mutation.yml`), over the package, in proc's two
+  passes: gremlins flips arithmetic, comparisons and `++`/`--`;
+  `scripts/mutate.sh` runs go-mutesting's mutants that turn a statement into
+  a no-op, empty a branch, or weaken a condition (the script's header lists
+  them). Each job fails on a mutant that lives unmarked. A survivor gets a
+  test that kills it, or its code is deleted, or, when nothing observable
+  changes, it is marked equivalent: for gremlins `//nomutant:<type>
+  <reason>` on its line, for the script its key and why in
+  `testdata/mutation/equivalent.txt`. The tests run without `-race`, so a
+  mutant whose only effect is a data race lives and is judged by hand.
 
 ## Tooling caveats
 

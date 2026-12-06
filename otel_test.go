@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
@@ -17,6 +22,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -87,68 +93,85 @@ func span(t *testing.T, spans []sdktrace.ReadOnlySpan, name, label string) sdktr
 	return nil
 }
 
+// Guards I01, I02, I11, I13.
 func TestTraceChainsAcrossProcessesAndNodes(t *testing.T) {
-	e := setup(t)
-	c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a", "b")
-	a, b := c.Node("a"), c.Node("b")
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a", "b")
+		a, b := c.Node("a"), c.Node("b")
 
-	handlerSpan := make(chan trace.SpanContext, 1)
-	sink, _ := b.Spawn[*wrapperspb.Int64Value](func(p *proc.Process[*wrapperspb.Int64Value]) error {
-		m, err := p.Receive()
-		if err != nil {
-			return err
-		}
-		// A handler's own work nests under the span handling the message.
-		handlerSpan <- trace.SpanContextFromContext(e.hooks.Extract(t.Context(), m.Metadata))
-		return nil
-	}, proc.WithLabel("sink"))
-	relay, _ := a.Spawn[*wrapperspb.Int64Value](func(p *proc.Process[*wrapperspb.Int64Value]) error {
-		m, err := p.Receive()
-		if err != nil {
-			return err
-		}
-		return sink.Send(p.Context(), p, m.Body)
-	}, proc.WithLabel("relay"))
+		handlerSpan := make(chan trace.SpanContext, 1)
+		sink, _ := b.Spawn[*wrapperspb.Int64Value](func(p *proc.Process[*wrapperspb.Int64Value]) error {
+			m, err := p.Receive()
+			if err != nil {
+				return err
+			}
+			// A handler's own work nests under the span handling the message.
+			handlerSpan <- trace.SpanContextFromContext(e.hooks.Extract(t.Context(), m.Metadata))
+			return nil
+		}, proc.WithLabel("sink"))
+		relay, _ := a.Spawn[*wrapperspb.Int64Value](func(p *proc.Process[*wrapperspb.Int64Value]) error {
+			m, err := p.Receive()
+			if err != nil {
+				return err
+			}
+			return sink.Send(p.Context(), p, m.Body)
+		}, proc.WithLabel("relay"))
 
-	if err := relay.Send(t.Context(), a, wrapperspb.Int64(1)); err != nil {
-		t.Fatal(err)
-	}
-	var fromHandler trace.SpanContext
-	select {
-	case fromHandler = <-handlerSpan:
-	case <-time.After(5 * time.Second):
-		t.Fatal("sink never ran")
-	}
-	// Both processes have exited, so their handling spans have ended.
-	time.Sleep(50 * time.Millisecond)
-	ended := e.spans.Ended()
-
-	send1 := span(t, ended, "send google.protobuf.Int64Value", "")
-	proc1 := span(t, ended, "process google.protobuf.Int64Value", "relay")
-	send2 := span(t, ended, "send google.protobuf.Int64Value", "relay")
-	proc2 := span(t, ended, "process google.protobuf.Int64Value", "sink")
-
-	traceID := send1.SpanContext().TraceID()
-	for _, s := range []sdktrace.ReadOnlySpan{proc1, send2, proc2} {
-		if s.SpanContext().TraceID() != traceID {
-			t.Fatalf("%s is in another trace", s.Name())
+		if err := relay.Send(t.Context(), a, wrapperspb.Int64(1)); err != nil {
+			t.Fatal(err)
 		}
-	}
-	chain := []struct{ child, parent sdktrace.ReadOnlySpan }{{proc1, send1}, {send2, proc1}, {proc2, send2}}
-	for _, l := range chain {
-		if l.child.Parent().SpanID() != l.parent.SpanContext().SpanID() {
-			t.Errorf("%s (%s) is not a child of %s", l.child.Name(), l.child.SpanKind(), l.parent.Name())
+		synctest.Wait() // both processes have run and exited, which ends their handling spans
+		var fromHandler trace.SpanContext
+		select {
+		case fromHandler = <-handlerSpan:
+		default:
+			t.Fatal("sink never ran")
 		}
-	}
-	if send1.SpanKind() != trace.SpanKindProducer || proc2.SpanKind() != trace.SpanKindConsumer {
-		t.Fatalf("kinds %v %v", send1.SpanKind(), proc2.SpanKind())
-	}
-	if fromHandler.SpanID() != proc2.SpanContext().SpanID() {
-		t.Fatalf("Extract gave %v, want the handling span %v", fromHandler.SpanID(), proc2.SpanContext().SpanID())
-	}
-	if attr(send2, "messaging.destination.name") != sink.String() || attr(send2, "braid.remote") != "true" {
-		t.Fatalf("attrs %v", send2.Attributes())
-	}
+		ended := e.spans.Ended()
+
+		send1 := span(t, ended, "send google.protobuf.Int64Value", "")
+		proc1 := span(t, ended, "process google.protobuf.Int64Value", "relay")
+		send2 := span(t, ended, "send google.protobuf.Int64Value", "relay")
+		proc2 := span(t, ended, "process google.protobuf.Int64Value", "sink")
+
+		traceID := send1.SpanContext().TraceID()
+		for _, s := range []sdktrace.ReadOnlySpan{proc1, send2, proc2} {
+			if s.SpanContext().TraceID() != traceID {
+				t.Fatalf("%s is in another trace", s.Name())
+			}
+		}
+		chain := []struct{ child, parent sdktrace.ReadOnlySpan }{{proc1, send1}, {send2, proc1}, {proc2, send2}}
+		for _, l := range chain {
+			if l.child.Parent().SpanID() != l.parent.SpanContext().SpanID() {
+				t.Errorf("%s (%s) is not a child of %s", l.child.Name(), l.child.SpanKind(), l.parent.Name())
+			}
+		}
+		if send1.SpanKind() != trace.SpanKindProducer || proc2.SpanKind() != trace.SpanKindConsumer {
+			t.Fatalf("kinds %v %v", send1.SpanKind(), proc2.SpanKind())
+		}
+		if fromHandler.SpanID() != proc2.SpanContext().SpanID() {
+			t.Fatalf("Extract gave %v, want the handling span %v", fromHandler.SpanID(), proc2.SpanContext().SpanID())
+		}
+		if attr(send2, "messaging.destination.name") != sink.String() || attr(send2, "braid.remote") != "true" {
+			t.Fatalf("attrs %v", send2.Attributes())
+		}
+		want := []struct {
+			s          sdktrace.ReadOnlySpan
+			key, value string
+		}{
+			{send1, "messaging.system", "braid"}, {proc2, "messaging.system", "braid"},
+			{send2, "messaging.operation.type", "send"}, {proc2, "messaging.operation.type", "process"},
+			{send2, "braid.message.type", "google.protobuf.Int64Value"}, {proc2, "braid.message.type", "google.protobuf.Int64Value"},
+			{send2, "braid.pid", relay.PID().String()}, {proc2, "braid.pid", sink.PID().String()},
+			{proc1, "braid.remote", ""}, {send1, "braid.remote", "false"},
+		}
+		for _, w := range want {
+			if got := attr(w.s, w.key); got != w.value {
+				t.Errorf("%s: %s = %q, want %q", w.s.Name(), w.key, got, w.value)
+			}
+		}
+	})
 }
 
 func attr(s sdktrace.ReadOnlySpan, key string) string {
@@ -160,245 +183,473 @@ func attr(s sdktrace.ReadOnlySpan, key string) string {
 	return ""
 }
 
+// Guards I01, I04, I07.
 func TestCallSpansAndDuration(t *testing.T) {
-	e := setup(t)
-	c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
-	a := c.Node("a")
-	ep, _ := a.Spawn(echo, proc.WithLabel("echo"))
-	_, _ = a.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
-		if _, err := ep.Call[*wrapperspb.Int64Value](t.Context(), p, wrapperspb.Int64(1)); err != nil {
-			return err
-		}
-		_, err := ep.Call[*wrapperspb.Int64Value](t.Context(), p, wrapperspb.Int64(-1))
-		if err == nil {
-			return errors.New("expected an error")
-		}
-		return nil
-	}, proc.WithLabel("caller"))
-	time.Sleep(100 * time.Millisecond)
-	c.Stop("a") // ends the echo's last handling span
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
+		a := c.Node("a")
+		ep, _ := a.Spawn(echo, proc.WithLabel("echo"))
+		_, _ = a.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
+			if _, err := ep.Call[*wrapperspb.Int64Value](t.Context(), p, wrapperspb.Int64(1)); err != nil {
+				return err
+			}
+			_, err := ep.Call[*wrapperspb.Int64Value](t.Context(), p, wrapperspb.Int64(-1))
+			if err == nil {
+				return errors.New("expected an error")
+			}
+			return nil
+		}, proc.WithLabel("caller"))
+		synctest.Wait()
+		c.Stop("a") // ends the echo's last handling span
 
-	var ok, failed sdktrace.ReadOnlySpan
-	for _, s := range e.spans.Ended() {
-		if s.Name() == "call google.protobuf.Int64Value" {
-			if s.Status().Code == codes.Error {
-				failed = s
-			} else {
-				ok = s
+		var ok, failed sdktrace.ReadOnlySpan
+		for _, s := range e.spans.Ended() {
+			if s.Name() == "call google.protobuf.Int64Value" {
+				if s.Status().Code == codes.Error {
+					failed = s
+				} else {
+					ok = s
+				}
+			}
+		}
+		if ok == nil || failed == nil {
+			t.Fatal("missing call spans")
+		}
+		if ok.SpanKind() != trace.SpanKindClient || attr(failed, "error.type") != "remote" || len(failed.Events()) == 0 {
+			t.Fatalf("ok=%v failed=%v %v", ok.SpanKind(), failed.Attributes(), failed.Events())
+		}
+		server := span(t, e.spans.Ended(), "process google.protobuf.Int64Value", "echo")
+		if server.SpanKind() != trace.SpanKindServer {
+			t.Fatalf("callee kind %v", server.SpanKind())
+		}
+
+		rm := collect(t, e.reader)
+		if n := histCount(rm, "braid.call.duration", procotel.AttrLabel.String("caller"), procotel.AttrErrorType.String("remote")); n != 1 {
+			t.Fatalf("failed call durations: %d", n)
+		}
+		if n := histCount(rm, "braid.call.duration", procotel.AttrLabel.String("caller")); n != 2 {
+			t.Fatalf("all call durations: %d", n)
+		}
+		bounded(t, rm)
+	})
+}
+
+// Guards I04, I07, I08, I09, I11.
+func TestMetrics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a", "b")
+		a := c.Node("a")
+		reg, err := e.hooks.Observe(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = reg.Unregister() }()
+
+		// Exits: normal, error and panic.
+		for _, n := range []int64{0, -100, -200} {
+			ep, _ := a.Spawn(echo, proc.WithLabel("echo"))
+			if n == 0 {
+				_ = a.Exit(t.Context(), ep, proc.ReasonNormal)
+				continue
+			}
+			_ = ep.Send(t.Context(), a, wrapperspb.Int64(n))
+		}
+		// A dead letter of the wrong type.
+		ep, _ := a.Spawn(echo, proc.WithLabel("echo"))
+		_ = proc.AddrOf[*wrapperspb.StringValue](ep.PID()).Send(t.Context(), a, wrapperspb.String(""))
+		// A backlog: two blocked processes of one label, the first with two
+		// messages waiting, the second, a second later, with one.
+		release := make(chan struct{})
+		defer close(release)
+		blocked := func(p *proc.Process[*wrapperspb.Int64Value]) error {
+			for {
+				if _, err := p.Receive(); err != nil {
+					return err
+				}
+				<-release
+			}
+		}
+		for _, sends := range []int{3, 2} {
+			busy, _ := a.Spawn(blocked, proc.WithLabel("busy"))
+			for range sends {
+				_ = busy.Send(t.Context(), a, wrapperspb.Int64(0))
+			}
+			synctest.Wait()
+			time.Sleep(time.Second)
+		}
+		// A link to b, then its loss.
+		remote, _ := c.Node("b").Spawn(echo, proc.WithLabel("echo"))
+		if _, err := remote.Call[*wrapperspb.Int64Value](t.Context(), a, wrapperspb.Int64(1)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		rm := collect(t, e.reader)
+		checks := []struct {
+			name  string
+			attrs []attribute.KeyValue
+			want  int64
+		}{
+			// Both nodes share these hooks: four echoes on a, one on b.
+			{"braid.processes.spawned", []attribute.KeyValue{procotel.AttrLabel.String("echo")}, 5},
+			{"braid.processes.exited", []attribute.KeyValue{procotel.AttrReason.String("normal")}, 1},
+			{"braid.processes.exited", []attribute.KeyValue{procotel.AttrReason.String("error")}, 1},
+			{"braid.processes.exited", []attribute.KeyValue{procotel.AttrReason.String("panic")}, 1},
+			{"braid.dead_letters", []attribute.KeyValue{procotel.AttrReason.String("type"), procotel.AttrMessageType.String("google.protobuf.StringValue")}, 1},
+			{"braid.messages.sent", []attribute.KeyValue{procotel.AttrLabel.String(""), procotel.AttrCall.Bool(true), procotel.AttrRemote.Bool(true)}, 1},
+			{"braid.messages.received", []attribute.KeyValue{procotel.AttrLabel.String("busy")}, 2},
+			{"braid.processes", []attribute.KeyValue{procotel.AttrLabel.String("busy")}, 2},
+			{"braid.mailbox.depth", []attribute.KeyValue{procotel.AttrLabel.String("busy")}, 3},
+			{"braid.links.up", []attribute.KeyValue{procotel.AttrPeer.String("b")}, 1},
+		}
+		for _, ch := range checks {
+			if got := intValue(rm, ch.name, ch.attrs...); got != ch.want {
+				t.Errorf("%s%v = %d, want %d", ch.name, ch.attrs, got, ch.want)
+			}
+		}
+		if got := floatValue(rm, "braid.mailbox.oldest", procotel.AttrLabel.String("busy")); got != 2 {
+			t.Errorf("oldest = %v, want 2", got)
+		}
+		if got := intValue(rm, "braid.link.messages", procotel.AttrPeer.String("b"), procotel.AttrDirection.String("out")); got == 0 {
+			t.Error("no outbound link messages")
+		}
+		if got := intValue(rm, "braid.link.bytes", procotel.AttrPeer.String("b"), procotel.AttrDirection.String("in")); got == 0 {
+			t.Error("no inbound link bytes")
+		}
+		if n := histCount(rm, "braid.mailbox.wait", procotel.AttrLabel.String("busy")); n != 2 {
+			t.Errorf("%d mailbox waits recorded, want 2", n)
+		}
+		if n := histCount(rm, "braid.call.duration"); n != 1 {
+			t.Errorf("%d call durations recorded, want the one call's", n)
+		}
+
+		c.Kill("b")
+		synctest.Wait()
+		if got := intValue(collect(t, e.reader), "braid.links.down", procotel.AttrPeer.String("b")); got != 1 {
+			t.Errorf("links down = %d, want 1", got)
+		}
+		// Members come and go as the node's Membership says; the test cluster
+		// has none, so the hooks are told as it would.
+		e.hooks.OnMemberUp(proc.Member{Name: "m", Incarnation: 1})
+		e.hooks.OnMemberDown(proc.Member{Name: "m", Incarnation: 1})
+		rm = collect(t, e.reader)
+		if up, down := intValue(rm, "braid.members.up", procotel.AttrPeer.String("m")), intValue(rm, "braid.members.down", procotel.AttrPeer.String("m")); up != 1 || down != 1 {
+			t.Errorf("members up = %d, down = %d", up, down)
+		}
+		bounded(t, rm)
+	})
+}
+
+// bounded fails t for a data point of rm with an attribute that is not one
+// of the bounded keys: no metric carries a PID.
+func bounded(t *testing.T, rm metricdata.ResourceMetrics) {
+	t.Helper()
+	keys := []attribute.Key{
+		procotel.AttrLabel, procotel.AttrCall, procotel.AttrRemote, procotel.AttrReason,
+		procotel.AttrMessageType, procotel.AttrPeer, procotel.AttrDirection, procotel.AttrErrorType,
+	}
+	check := func(name string, set attribute.Set) {
+		for _, kv := range set.ToSlice() {
+			if !slices.Contains(keys, kv.Key) {
+				t.Errorf("%s carries %s", name, kv.Key)
 			}
 		}
 	}
-	if ok == nil || failed == nil {
-		t.Fatal("missing call spans")
+	points := 0
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			switch d := m.Data.(type) {
+			case metricdata.Sum[int64]:
+				for _, p := range d.DataPoints {
+					check(m.Name, p.Attributes)
+					points++
+				}
+			case metricdata.Gauge[int64]:
+				for _, p := range d.DataPoints {
+					check(m.Name, p.Attributes)
+					points++
+				}
+			case metricdata.Gauge[float64]:
+				for _, p := range d.DataPoints {
+					check(m.Name, p.Attributes)
+					points++
+				}
+			case metricdata.Histogram[float64]:
+				for _, p := range d.DataPoints {
+					check(m.Name, p.Attributes)
+					points++
+				}
+			default:
+				t.Errorf("%s: an aggregation bounded does not read, %T", m.Name, m.Data)
+			}
+		}
 	}
-	if ok.SpanKind() != trace.SpanKindClient || attr(failed, "error.type") != "remote" || len(failed.Events()) == 0 {
-		t.Fatalf("ok=%v failed=%v %v", ok.SpanKind(), failed.Attributes(), failed.Events())
-	}
-	server := span(t, e.spans.Ended(), "process google.protobuf.Int64Value", "echo")
-	if server.SpanKind() != trace.SpanKindServer {
-		t.Fatalf("callee kind %v", server.SpanKind())
-	}
-
-	rm := collect(t, e.reader)
-	if n := histCount(rm, "braid.call.duration", procotel.AttrLabel.String("caller"), procotel.AttrErrorType.String("remote")); n != 1 {
-		t.Fatalf("failed call durations: %d", n)
-	}
-	if n := histCount(rm, "braid.call.duration", procotel.AttrLabel.String("caller")); n != 2 {
-		t.Fatalf("all call durations: %d", n)
+	if points == 0 {
+		t.Error("no data points")
 	}
 }
 
-func TestMetrics(t *testing.T) {
-	e := setup(t)
-	c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a", "b")
-	a := c.Node("a")
-	reg, err := e.hooks.Observe(a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = reg.Unregister() }()
+// traffic is what links to a peer carried one way.
+type traffic struct{ messages, bytes int64 }
 
-	// Exits: normal, error and panic.
-	for _, n := range []int64{0, -100, -200} {
-		ep, _ := a.Spawn(echo, proc.WithLabel("echo"))
-		if n == 0 {
-			_ = a.Exit(t.Context(), ep, proc.ReasonNormal)
-			continue
-		}
-		_ = ep.Send(t.Context(), a, wrapperspb.Int64(n))
-	}
-	// A dead letter of the wrong type.
-	ep, _ := a.Spawn(echo, proc.WithLabel("echo"))
-	_ = proc.AddrOf[*wrapperspb.StringValue](ep.PID()).Send(t.Context(), a, wrapperspb.String(""))
-	// A backlog: a blocked process with two waiting messages.
-	release := make(chan struct{})
-	defer close(release)
-	busy, _ := a.Spawn[*wrapperspb.Int64Value](func(p *proc.Process[*wrapperspb.Int64Value]) error {
-		for {
-			if _, err := p.Receive(); err != nil {
-				return err
+// counted is the link counters' traffic to peer, and points how many data
+// points they have for it.
+func counted(t *testing.T, r *sdkmetric.ManualReader, peer string) (tr traffic, points int) {
+	t.Helper()
+	rm := collect(t, r)
+	out := []attribute.KeyValue{procotel.AttrPeer.String(peer), procotel.AttrDirection.String("out")}
+	for _, name := range []string{"braid.link.messages", "braid.link.bytes"} {
+		if d, ok := find(rm, name).(metricdata.Sum[int64]); ok {
+			for _, p := range d.DataPoints {
+				if has(p.Attributes, out[:1]) {
+					points++
+				}
 			}
-			<-release
-		}
-	}, proc.WithLabel("busy"))
-	for range 3 {
-		_ = busy.Send(t.Context(), a, wrapperspb.Int64(0))
-	}
-	// A link to b, then its loss.
-	remote, _ := c.Node("b").Spawn(echo, proc.WithLabel("echo"))
-	if _, err := remote.Call[*wrapperspb.Int64Value](t.Context(), a, wrapperspb.Int64(1)); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(50 * time.Millisecond)
-
-	rm := collect(t, e.reader)
-	checks := []struct {
-		name  string
-		attrs []attribute.KeyValue
-		want  int64
-	}{
-		// Both nodes share these hooks: four echoes on a, one on b.
-		{"braid.processes.spawned", []attribute.KeyValue{procotel.AttrLabel.String("echo")}, 5},
-		{"braid.processes.exited", []attribute.KeyValue{procotel.AttrReason.String("normal")}, 1},
-		{"braid.processes.exited", []attribute.KeyValue{procotel.AttrReason.String("error")}, 1},
-		{"braid.processes.exited", []attribute.KeyValue{procotel.AttrReason.String("panic")}, 1},
-		{"braid.dead_letters", []attribute.KeyValue{procotel.AttrReason.String("type"), procotel.AttrMessageType.String("google.protobuf.StringValue")}, 1},
-		{"braid.messages.sent", []attribute.KeyValue{procotel.AttrLabel.String(""), procotel.AttrCall.Bool(true), procotel.AttrRemote.Bool(true)}, 1},
-		{"braid.messages.received", []attribute.KeyValue{procotel.AttrLabel.String("busy")}, 1},
-		{"braid.processes", []attribute.KeyValue{procotel.AttrLabel.String("busy")}, 1},
-		{"braid.mailbox.depth", []attribute.KeyValue{procotel.AttrLabel.String("busy")}, 2},
-	}
-	for _, ch := range checks {
-		if got := intValue(rm, ch.name, ch.attrs...); got != ch.want {
-			t.Errorf("%s%v = %d, want %d", ch.name, ch.attrs, got, ch.want)
 		}
 	}
-	// How many link-ups a session makes is the core's to say; one at least.
-	if got := intValue(rm, "braid.links.up", procotel.AttrPeer.String("b")); got < 1 {
-		t.Errorf("links up = %d", got)
-	}
-	if got := floatValue(rm, "braid.mailbox.oldest", procotel.AttrLabel.String("busy")); got <= 0 {
-		t.Errorf("oldest = %v", got)
-	}
-	if got := intValue(rm, "braid.link.messages", procotel.AttrPeer.String("b"), procotel.AttrDirection.String("out")); got == 0 {
-		t.Error("no outbound link messages")
-	}
-	if got := intValue(rm, "braid.link.bytes", procotel.AttrPeer.String("b"), procotel.AttrDirection.String("in")); got == 0 {
-		t.Error("no inbound link bytes")
-	}
-	if histCount(rm, "braid.mailbox.wait", procotel.AttrLabel.String("busy")) != 1 {
-		t.Error("no mailbox wait recorded")
-	}
+	return traffic{intValue(rm, "braid.link.messages", out...), intValue(rm, "braid.link.bytes", out...)}, points
+}
 
-	c.Kill("b")
-	time.Sleep(20 * time.Millisecond)
-	if got := intValue(collect(t, e.reader), "braid.links.down", procotel.AttrPeer.String("b")); got < 1 {
-		t.Errorf("links down = %d", got)
+// carried is what n's outbound link to peer carried, as n's snapshot says.
+func carried(t *testing.T, n *proc.Node, peer string) (traffic, time.Time) {
+	t.Helper()
+	for _, l := range n.Info().Links {
+		if l.Peer.Name == peer && l.Outbound && l.State == proc.LinkUp {
+			return traffic{int64(l.Messages), int64(l.Bytes)}, l.EstablishedAt
+		}
 	}
-	// Members come and go as the node's Membership says; the test cluster
-	// has none, so the hooks are told as it would.
-	e.hooks.OnMemberUp(proc.Member{Name: "m", Incarnation: 1})
-	e.hooks.OnMemberDown(proc.Member{Name: "m", Incarnation: 1})
-	rm = collect(t, e.reader)
-	if up, down := intValue(rm, "braid.members.up", procotel.AttrPeer.String("m")), intValue(rm, "braid.members.down", procotel.AttrPeer.String("m")); up != 1 || down != 1 {
-		t.Errorf("members up = %d, down = %d", up, down)
+	t.Fatalf("no link to %s", peer)
+	return traffic{}, time.Time{}
+}
+
+// anything answers every call with 0.
+func anything(p *proc.Process[proto.Message]) error {
+	for {
+		m, err := p.Receive()
+		if err != nil {
+			return err
+		}
+		if m.IsCall() {
+			_ = m.Reply(wrapperspb.Int64(0), nil)
+		}
 	}
 }
 
 // The link counters add up the traffic of every link to a peer: a link that
 // breaks does not take its counts with it, and a new one adds to them.
+//
+// Guards I10.
 func TestLinkCountersNeverGoBack(t *testing.T) {
-	e := setup(t)
-	backoff := proctest.WithConfig(func(name string, cfg *proc.Config) {
-		if name == "a" {
-			cfg.DialBackoff = time.Second // a peer it cannot dial shows in Info with no link
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		backoff := proctest.WithConfig(func(name string, cfg *proc.Config) {
+			if name == "a" {
+				cfg.DialBackoff = time.Second // a peer it cannot dial shows in Info with no link
+			}
+		})
+		c := proctest.NewWith(t, []proctest.Option{backoff}, "a", "b")
+		a := c.Node("a")
+		reg, err := e.hooks.Observe(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = reg.Unregister() }()
+		sent := func() traffic {
+			tr, _ := counted(t, e.reader, "b")
+			return tr
+		}
+		call := func() {
+			t.Helper()
+			remote, _ := c.Node("b").Spawn(echo)
+			if _, err := remote.Call[*wrapperspb.Int64Value](t.Context(), a, wrapperspb.Int64(1)); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		call()
+		call()
+		before := sent()
+		if want, _ := carried(t, a, "b"); before != want {
+			t.Fatalf("%v, want the link's %v", before, want)
+		}
+		if again := sent(); again != before {
+			t.Fatalf("collected again with nothing sent, %v, want %v", again, before)
+		}
+		c.Kill("b")
+		synctest.Wait()
+		if err := proc.Named[*wrapperspb.Int64Value]("b", "x").Send(t.Context(), a, wrapperspb.Int64(0)); err == nil {
+			t.Fatal("sent to a node that is gone")
+		}
+		if gone := sent(); gone != before {
+			t.Fatalf("with the link gone, %v, want %v", gone, before)
+		}
+		c.Restart("b")
+		time.Sleep(100 * time.Millisecond) // past the backoff
+		for range 3 {                      // the new link carries more than the old one did
+			call()
+		}
+		now, _ := carried(t, a, "b")
+		if after, want := sent(), (traffic{before.messages + now.messages, before.bytes + now.bytes}); after != want {
+			t.Fatalf("after a new link, %v, want %v: %v before, and the new link's", after, want, before)
 		}
 	})
-	c := proctest.NewWith(t, []proctest.Option{backoff}, "a", "b")
-	a := c.Node("a")
-	reg, err := e.hooks.Observe(a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = reg.Unregister() }()
-	sent := func() int64 {
-		return intValue(collect(t, e.reader), "braid.link.messages", procotel.AttrPeer.String("b"), procotel.AttrDirection.String("out"))
-	}
-	call := func() {
-		t.Helper()
-		remote, _ := c.Node("b").Spawn(echo)
+}
+
+// A peer with no link, backed off from, has no link counters, and the
+// peers after it in the node's snapshot are counted all the same.
+//
+// Guards I10.
+func TestLinkCountersSkipAPeerWithNoLink(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		backoff := proctest.WithConfig(func(name string, cfg *proc.Config) {
+			if name == "a" {
+				cfg.DialBackoff = time.Second
+			}
+		})
+		c := proctest.NewWith(t, []proctest.Option{backoff}, "a", "b", "c")
+		a := c.Node("a")
+		reg, err := e.hooks.Observe(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = reg.Unregister() }()
+		c.Kill("b")
+		if err := proc.Named[*wrapperspb.Int64Value]("b", "x").Send(t.Context(), a, wrapperspb.Int64(0)); err == nil {
+			t.Fatal("sent to a node that is gone")
+		}
+		if links := a.Info().Links; len(links) != 1 || links[0].Peer.Name != "b" || links[0].State != proc.LinkDown {
+			t.Fatalf("links %+v, want b's, backed off from", links)
+		}
+		remote, _ := c.Node("c").Spawn(anything)
 		if _, err := remote.Call[*wrapperspb.Int64Value](t.Context(), a, wrapperspb.Int64(1)); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(20 * time.Millisecond)
+		synctest.Wait()
+		if _, points := counted(t, e.reader, "b"); points != 0 {
+			t.Errorf("%d link counters for b, which a never had a link to", points)
+		}
+		want, _ := carried(t, a, "c")
+		if got, _ := counted(t, e.reader, "c"); got != want {
+			t.Errorf("c: %v, want the link's %v", got, want)
+		}
+	})
+}
+
+// A new link that comes up at the instant the last one did, as in a
+// synctest bubble, whose clock stands still, or on a coarse clock, is known
+// by counts that went back: fewer messages, or fewer bytes.
+//
+// Guards I10.
+func TestLinkCountersNoticeANewLinkAtTheSameInstant(t *testing.T) {
+	small, big := wrapperspb.Int64(1), wrapperspb.Bytes(make([]byte, 1000))
+	cases := []struct {
+		name     string
+		old, new []proto.Message
+	}{
+		{"fewer messages, more bytes", []proto.Message{small, small, small}, []proto.Message{big}},
+		{"more messages, fewer bytes", []proto.Message{big}, []proto.Message{small, small, small}},
 	}
-	call()
-	call()
-	before := sent()
-	c.Kill("b")
-	time.Sleep(20 * time.Millisecond)
-	if err := proc.Named[*wrapperspb.Int64Value]("b", "x").Send(t.Context(), a, wrapperspb.Int64(0)); err == nil {
-		t.Fatal("sent to a node that is gone")
-	}
-	if gone := sent(); gone != before {
-		t.Fatalf("with the link gone, %d messages, want %d", gone, before)
-	}
-	c.Restart("b")
-	time.Sleep(100 * time.Millisecond) // past the backoff
-	call()
-	if after := sent(); after <= before {
-		t.Fatalf("after a new link, %d messages, want more than %d", after, before)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := setup(t)
+				c := proctest.New(t, "a", "b")
+				a := c.Node("a")
+				reg, err := e.hooks.Observe(a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = reg.Unregister() }()
+				calls := func(bodies []proto.Message) {
+					t.Helper()
+					remote, _ := c.Node("b").Spawn(anything)
+					for _, body := range bodies {
+						if _, err := remote.Call[*wrapperspb.Int64Value](t.Context(), a, body); err != nil {
+							t.Fatal(err)
+						}
+					}
+					synctest.Wait()
+				}
+				calls(tc.old)
+				before, _ := counted(t, e.reader, "b")
+				old, oldAt := carried(t, a, "b")
+				if before != old {
+					t.Fatalf("%v, want the link's %v", before, old)
+				}
+				c.Kill("b")
+				c.Restart("b")
+				calls(tc.new)
+				now, nowAt := carried(t, a, "b")
+				if !nowAt.Equal(oldAt) {
+					t.Fatalf("the new link came up at %v, the old at %v", nowAt, oldAt)
+				}
+				want := traffic{before.messages + now.messages, before.bytes + now.bytes}
+				if after, _ := counted(t, e.reader, "b"); after != want {
+					t.Fatalf("after a new link, %v, want %v: %v before, and the new link's %v", after, want, before, now)
+				}
+			})
+		})
 	}
 }
 
+// Guards I03, I05.
 func TestDownIsTraced(t *testing.T) {
-	e := setup(t)
-	c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
-	a := c.Node("a")
-	ep, _ := a.Spawn(echo)
-	got := make(chan struct{})
-	_, _ = a.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
-		p.Monitor(ep)
-		_ = p.Exit(ep, "stop")
-		if _, err := p.Receive(); err != nil {
-			return err
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
+		a := c.Node("a")
+		ep, _ := a.Spawn(echo)
+		got := make(chan struct{})
+		_, _ = a.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
+			p.Monitor(ep)
+			_ = p.Exit(ep, "stop")
+			if _, err := p.Receive(); err != nil {
+				return err
+			}
+			close(got)
+			return errors.New("done") // abnormal exit ends the handling span with an error
+		}, proc.WithLabel("watcher"))
+		<-got
+		synctest.Wait()
+		s := span(t, e.spans.Ended(), "process proc.Down", "watcher")
+		if attr(s, "braid.reason") != "stop" || s.Status().Code != codes.Error {
+			t.Fatalf("%v %v", s.Attributes(), s.Status())
 		}
-		close(got)
-		return errors.New("done") // abnormal exit ends the handling span with an error
-	}, proc.WithLabel("watcher"))
-	<-got
-	time.Sleep(20 * time.Millisecond)
-	s := span(t, e.spans.Ended(), "process proc.Down", "watcher")
-	if attr(s, "braid.reason") != "stop" || s.Status().Code != codes.Error {
-		t.Fatalf("%v %v", s.Attributes(), s.Status())
-	}
+	})
 }
 
+// Guards I05.
 func TestExitedIsTraced(t *testing.T) {
-	e := setup(t)
-	c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
-	a := c.Node("a")
-	ep, _ := a.Spawn(echo)
-	got := make(chan struct{})
-	_, _ = a.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
-		p.SetTrapExit(true)
-		p.Link(ep)
-		_ = p.Exit(ep, "stop")
-		if _, err := p.Receive(); err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
+		a := c.Node("a")
+		ep, _ := a.Spawn(echo)
+		got := make(chan struct{})
+		_, _ = a.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
+			p.SetTrapExit(true)
+			p.Link(ep)
+			_ = p.Exit(ep, "stop")
+			if _, err := p.Receive(); err != nil {
+				return err
+			}
+			close(got)
+			_, err := p.Receive()
 			return err
+		}, proc.WithLabel("linker"))
+		<-got
+		synctest.Wait()
+		s := span(t, e.spans.Ended(), "process proc.Exited", "linker")
+		if attr(s, "braid.reason") != "stop" || attr(s, "braid.exited.pid") != ep.PID().String() {
+			t.Fatalf("%v", s.Attributes())
 		}
-		close(got)
-		_, err := p.Receive()
-		return err
-	}, proc.WithLabel("linker"))
-	<-got
-	time.Sleep(20 * time.Millisecond)
-	s := span(t, e.spans.Ended(), "process proc.Exited", "linker")
-	if attr(s, "braid.reason") != "stop" || attr(s, "braid.exited.pid") != ep.PID().String() {
-		t.Fatalf("%v", s.Attributes())
-	}
+	})
 }
 
+// Guards I07.
 func TestClassification(t *testing.T) {
 	reasons := map[string]string{
 		proc.ReasonNormal: "normal", proc.ReasonShutdown: "shutdown",
@@ -426,61 +677,198 @@ func TestClassification(t *testing.T) {
 	}
 }
 
+// Guards I14.
 func TestCarrier(t *testing.T) {
 	c := procotel.Carrier{}
-	c.Set("b", "2")
-	c.Set("a", "1")
-	if c.Get("a") != "1" || c.Get("zz") != "" || fmt.Sprint(c.Keys()) != "[a b]" {
-		t.Fatalf("%v", c)
+	for _, k := range []string{"j", "i", "h", "g", "f", "e", "d", "c", "b", "a"} {
+		c.Set(k, k+k)
+	}
+	if c.Get("a") != "aa" || c.Get("zz") != "" || fmt.Sprint(c.Keys()) != "[a b c d e f g h i j]" {
+		t.Fatalf("%v, keys %v", c, c.Keys())
 	}
 }
 
+// New with no options takes the global providers and propagator, once:
+// globals set later do not reach the hooks it made.
+// Guards I11.
 func TestDefaultsUseGlobals(t *testing.T) {
-	if _, err := procotel.New(); err != nil {
+	tp, mp, prop := otel.GetTracerProvider(), otel.GetMeterProvider(), otel.GetTextMapPropagator()
+	t.Cleanup(func() {
+		otel.SetTracerProvider(tp)
+		otel.SetMeterProvider(mp)
+		otel.SetTextMapPropagator(prop)
+	})
+	spans := tracetest.NewSpanRecorder()
+	reader := sdkmetric.NewManualReader()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)))
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	h, err := procotel.New()
+	if err != nil {
 		t.Fatal(err)
 	}
+	otel.SetTracerProvider(tracenoop.NewTracerProvider())
+	otel.SetMeterProvider(noop.NewMeterProvider())
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
+
+	md, done := h.OnSend(proc.SendInfo{Body: wrapperspb.Int64(1)}, nil)
+	done(nil)
+	if n := len(spans.Ended()); n != 1 {
+		t.Errorf("%d spans with the global tracer provider New saw, want 1", n)
+	}
+	if md["traceparent"] == "" {
+		t.Errorf("no trace context with the global propagator New saw: %v", md)
+	}
+	if n := intValue(collect(t, reader), "braid.messages.sent"); n != 1 {
+		t.Errorf("%d sends with the global meter provider New saw, want 1", n)
+	}
 }
 
-// failingProvider makes every instrument fail to be created.
-type failingProvider struct{ noop.MeterProvider }
+// The hooks return copies: the metadata they are given may be shared.
+// Guards I02, I06.
+func TestHooksCopyMetadata(t *testing.T) {
+	e := setup(t)
+	md := proc.Metadata{"k": "v"}
+	sent, done := e.hooks.OnSend(proc.SendInfo{Body: wrapperspb.Int64(1)}, md)
+	done(nil)
+	before := maps.Clone(sent)
+	got, end := e.hooks.OnReceive(proc.ReceiveInfo{Body: wrapperspb.Int64(1)}, sent)
+	end(nil)
+	if !maps.Equal(md, proc.Metadata{"k": "v"}) {
+		t.Errorf("OnSend changed what it was given: %v", md)
+	}
+	if !maps.Equal(sent, before) {
+		t.Errorf("OnReceive changed what it was given: %v, was %v", sent, before)
+	}
+	if sent["k"] != "v" || sent["traceparent"] == "" || got["k"] != "v" || got["traceparent"] == "" || got["traceparent"] == sent["traceparent"] {
+		t.Errorf("sent %v, received %v", sent, got)
+	}
+}
 
-func (failingProvider) Meter(string, ...metric.MeterOption) metric.Meter { return failingMeter{} }
-
-type failingMeter struct{ noop.Meter }
+// A handling span ends when the process calls Receive again, with no error,
+// or exits, with an error status if it exits abnormally.
+// Guards I03.
+func TestHandlingSpanEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
+		a := c.Node("a")
+		handled := func(label string) []sdktrace.ReadOnlySpan {
+			var out []sdktrace.ReadOnlySpan
+			for _, s := range e.spans.Ended() {
+				if s.Name() == "process google.protobuf.Int64Value" && attr(s, "braid.label") == label {
+					out = append(out, s)
+				}
+			}
+			return out
+		}
+		ep, _ := a.Spawn(echo, proc.WithLabel("echo"))
+		_ = ep.Send(t.Context(), a, wrapperspb.Int64(1))
+		synctest.Wait()
+		if got := handled("echo"); len(got) != 1 || got[0].Status().Code != codes.Unset {
+			t.Fatalf("waiting in Receive again, ended %d, want 1 with no status", len(got))
+		}
+		_ = ep.Send(t.Context(), a, wrapperspb.Int64(-100)) // echo returns "boom"
+		synctest.Wait()
+		got := handled("echo")
+		if len(got) != 2 || got[1].Status() != (sdktrace.Status{Code: codes.Error, Description: "boom"}) {
+			t.Fatalf("after an abnormal exit, ended %d, want 2, the last with the error", len(got))
+		}
+		once, _ := a.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
+			_, err := p.Receive()
+			return err
+		}, proc.WithLabel("once"))
+		_ = once.Send(t.Context(), a, wrapperspb.Int64(1))
+		synctest.Wait()
+		if got := handled("once"); len(got) != 1 || got[0].Status().Code != codes.Unset {
+			t.Fatalf("after a normal exit, ended %d, want 1 with no status", len(got))
+		}
+		if n := histCount(collect(t, e.reader), "braid.process.duration", procotel.AttrLabel.String("echo")); n != 2 {
+			t.Fatalf("%d handling durations of echo, want 2", n)
+		}
+	})
+}
 
 var errNoInstruments = errors.New("no instruments")
 
-func (failingMeter) Int64Counter(string, ...metric.Int64CounterOption) (metric.Int64Counter, error) {
-	return nil, errNoInstruments
+// failing is a meter provider whose meter fails to make New's instruments,
+// or with gauges set Observe's, each error naming its instrument.
+type failing struct {
+	noop.MeterProvider
+	gauges bool
 }
 
-func (failingMeter) Int64ObservableGauge(string, ...metric.Int64ObservableGaugeOption) (metric.Int64ObservableGauge, error) {
-	return nil, errNoInstruments
+func (f failing) Meter(string, ...metric.MeterOption) metric.Meter {
+	return failingMeter{gauges: f.gauges}
 }
 
-func TestInstrumentErrors(t *testing.T) {
-	if _, err := procotel.New(procotel.WithMeterProvider(failingProvider{})); !errors.Is(err, errNoInstruments) {
-		t.Fatalf("New: %v", err)
+type failingMeter struct {
+	noop.Meter
+	gauges bool
+}
+
+func (m failingMeter) Int64Counter(name string, opts ...metric.Int64CounterOption) (metric.Int64Counter, error) {
+	if m.gauges {
+		return m.Meter.Int64Counter(name, opts...)
 	}
+	return nil, fmt.Errorf("%w: %s", errNoInstruments, name)
+}
+
+func (m failingMeter) Float64Histogram(name string, opts ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
+	if m.gauges {
+		return m.Meter.Float64Histogram(name, opts...)
+	}
+	return nil, fmt.Errorf("%w: %s", errNoInstruments, name)
+}
+
+func (m failingMeter) Int64ObservableGauge(name string, opts ...metric.Int64ObservableGaugeOption) (metric.Int64ObservableGauge, error) {
+	if !m.gauges {
+		return m.Meter.Int64ObservableGauge(name, opts...)
+	}
+	return nil, fmt.Errorf("%w: %s", errNoInstruments, name)
+}
+
+func (m failingMeter) Float64ObservableGauge(name string, opts ...metric.Float64ObservableGaugeOption) (metric.Float64ObservableGauge, error) {
+	if !m.gauges {
+		return m.Meter.Float64ObservableGauge(name, opts...)
+	}
+	return nil, fmt.Errorf("%w: %s", errNoInstruments, name)
+}
+
+func (m failingMeter) Int64ObservableCounter(name string, opts ...metric.Int64ObservableCounterOption) (metric.Int64ObservableCounter, error) {
+	if !m.gauges {
+		return m.Meter.Int64ObservableCounter(name, opts...)
+	}
+	return nil, fmt.Errorf("%w: %s", errNoInstruments, name)
+}
+
+// Guards I12.
+func TestInstrumentErrors(t *testing.T) {
+	every := func(what string, err error, names ...string) {
+		t.Helper()
+		var want []string
+		for _, n := range names {
+			want = append(want, "no instruments: "+n)
+		}
+		if err == nil {
+			t.Fatalf("%s: no error", what)
+		}
+		if got := strings.Split(err.Error(), "\n"); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+			t.Fatalf("%s: %q, want every instrument's error, %q", what, got, want)
+		}
+	}
+	_, err := procotel.New(procotel.WithMeterProvider(failing{}))
+	every("New", err, "braid.messages.sent", "braid.messages.received", "braid.processes.spawned", "braid.processes.exited",
+		"braid.dead_letters", "braid.links.up", "braid.links.down", "braid.members.up", "braid.members.down",
+		"braid.mailbox.wait", "braid.process.duration", "braid.call.duration")
 	// Observe fails on its own instruments even when New's succeeded.
-	h, err := procotel.New(procotel.WithMeterProvider(observeFailing{}))
+	h, err := procotel.New(procotel.WithMeterProvider(failing{gauges: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := proctest.New(t, "a")
-	if _, err := h.Observe(c.Node("a")); !errors.Is(err, errNoInstruments) {
-		t.Fatalf("Observe: %v", err)
-	}
-}
-
-type observeFailing struct{ noop.MeterProvider }
-
-func (observeFailing) Meter(string, ...metric.MeterOption) metric.Meter { return observeFailingMeter{} }
-
-type observeFailingMeter struct{ noop.Meter }
-
-func (observeFailingMeter) Int64ObservableGauge(string, ...metric.Int64ObservableGaugeOption) (metric.Int64ObservableGauge, error) {
-	return nil, errNoInstruments
+	_, err = h.Observe(c.Node("a"))
+	every("Observe", err, "braid.processes", "braid.mailbox.depth", "braid.mailbox.oldest", "braid.link.messages", "braid.link.bytes")
 }
 
 // ---------- metric helpers ----------
@@ -558,6 +946,7 @@ func histCount(rm metricdata.ResourceMetrics, name string, attrs ...attribute.Ke
 	return total
 }
 
+// Guards I13.
 func TestDestinationByName(t *testing.T) {
 	e := setup(t)
 	c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")

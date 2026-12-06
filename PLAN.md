@@ -15,8 +15,13 @@ deleted; git keeps it.
 
 ## Status
 
-Phase 1 is done (2026-12-06): the code is imported, the gate passes, the
-eleven tests run, and coverage is 100%. Phase 2, the safety net, is next.
+Phase 2 is done (2026-12-06): `docs/INVARIANTS.md` maps fourteen
+promises, each with its guards, which 70 breaks on purpose confirmed; the
+tests run in synctest bubbles; coverage is 100% and CI fails below it;
+gremlins leaves no survivor, and go-mutesting two, in the loop that
+forgets a peer `Node.Info` no longer lists, which Phase 3's first fix
+deletes, pushed with this, so that no weekly run sees them. Phase 3, the
+audit, is next.
 
 ## Decisions
 
@@ -93,7 +98,7 @@ Done when:
 - The tests wait in a `testing/synctest` bubble (D5): the import's wait
   on real time, 20 to 100ms sleeps for spans to end and metrics to land,
   which a loaded runner can outlast. A test that cannot gets the nightly
-  stress run.
+  stress run. None is left that cannot, so there is no nightly run.
 - Coverage at 100%, and CI fails below it.
 
 Done when: every invariant has a guard, both passes leave no unexplained

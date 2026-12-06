@@ -130,7 +130,7 @@ func (h *Hooks) Extract(ctx context.Context, md proc.Metadata) context.Context {
 
 // inject returns a copy of md with the span context of ctx added.
 func (h *Hooks) inject(ctx context.Context, md proc.Metadata) proc.Metadata {
-	out := make(proc.Metadata, len(md)+2)
+	out := make(proc.Metadata, len(md)+2) //nomutant:arithmetic-base a capacity hint: a map grows as it needs
 	maps.Copy(out, md)
 	h.prop.Inject(ctx, Carrier(out))
 	return out
