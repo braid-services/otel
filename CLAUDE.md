@@ -105,10 +105,11 @@ sender's span, and returns metadata carrying it, which proc hands to the
 process's own sends while it handles the message: so they become its
 children, with no context threaded through handlers. Its `Done` ends the
 span when the process calls `Receive` again or exits, with an error status
-for an abnormal exit. The other hooks add to counters. `Extract` reads a
-message's span from its metadata, for a handler's own spans; `Inject`
-writes a ctx's span into the metadata sends made with ctx carry, which
-proc merges over what a process inherited.
+for an abnormal exit. `OnContext` is `Extract`, so a message's context,
+a handler's, carries its handling span. The other hooks add to counters.
+`Extract` reads a message's span from its metadata, for a handler's own
+spans; `Inject` writes a ctx's span into the metadata sends made with ctx
+carry, which proc merges over what a process inherited.
 
 **Metrics are keyed by label, never by PID.** Every metric attribute is
 bounded: the process label, the peer's name, a reason or error class

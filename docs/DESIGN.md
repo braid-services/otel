@@ -18,9 +18,11 @@ through. proc carries metadata instead: a message's metadata, as
 `OnReceive` returned it, is what the process's own sends inherit while it
 handles the message. procotel's `onReceive` puts the handling span
 there, and its `onSend` takes its parent from there, so a send made while handling a
-message is a child of its handling span, on any node, and a handler that
-wants spans of its own takes the handling span from the message with
-`Extract`.
+message is a child of its handling span, on any node. A handler that
+wants spans of its own starts them from the message's context,
+`Msg.Context`, which braid.services/actor hands its handlers: the hooks'
+`OnContext` is `Extract`, so that context's span is the handling span
+(I16). `Extract` does the same for code that has only the metadata.
 
 ## Link counters add up links
 

@@ -44,8 +44,10 @@ message's handling span, so a trace follows a message across processes
 and nodes with no context threaded through handlers. `Inject` puts a span
 of the application's own, as the request's here, in the metadata a send
 carries. `New`'s options give it providers and a propagator of its own in
-place of the global ones. Inside a handler, `Extract(ctx, m.Metadata)` is
-a context whose span is the one handling `m`, for the handler's own spans.
+place of the global ones. A message's context, `m.Context(p.Context())`,
+the `ctx` an actor's handler is handed, carries the span handling `m`, so
+the handler's own spans nest under it; `Extract(ctx, m.Metadata)` is the
+same from a message's metadata.
 
 ## Spans
 

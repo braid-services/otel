@@ -31,6 +31,7 @@ written or changed then, and fails with the edit.
 - [I13](#i13-spans-name-what-they-are-about): Spans name what they are about
 - [I14](#i14-the-carrier-is-procs-metadata): The carrier is proc's metadata
 - [I15](#i15-inject-makes-the-sends-made-with-a-ctx-children-of-its-span): Inject makes the sends made with a ctx children of its span
+- [I16](#i16-a-messages-context-carries-the-span-handling-it): A message's context carries the span handling it
 
 ## I01 A send's span is the parent of the span that handles the message
 
@@ -300,3 +301,14 @@ A ctx with no span is returned as it is.
   carried, or changed a ctx with no span: TestInject. It wrote the
   propagator's other fields blank, as v0.1.0 did:
   TestInjectKeepsWhatItDoesNotWrite.
+
+## I16 A message's context carries the span handling it
+
+`Msg.Context` of a message, which an actor hands its handler, is a context
+whose span is the one handling the message, through the `OnContext` hook,
+so a span the handler starts from it is that span's child.
+
+- **Enforced by:** `Hooks.Hooks` (`OnContext`, `Extract`)
+- **Guards:** TestAMessagesContextCarriesItsSpan
+- **Broken on purpose:** `Hooks` without `OnContext`:
+  TestAMessagesContextCarriesItsSpan.

@@ -178,6 +178,43 @@ func TestTraceChainsAcrossProcessesAndNodes(t *testing.T) {
 	})
 }
 
+// A message's context is a context of the span handling it, so a span a
+// handler starts from it is that span's child.
+// Guards I16.
+func TestAMessagesContextCarriesItsSpan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks.Hooks())}, "a")
+		a := c.Node("a")
+		handled := make(chan trace.SpanContext, 1)
+		sink, _ := a.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
+			m, err := p.Receive()
+			if err != nil {
+				return err
+			}
+			ctx, cancel := m.Context(p.Context())
+			defer cancel()
+			handled <- trace.SpanContextFromContext(ctx)
+			_, own := e.tp.Tracer("test").Start(ctx, "own")
+			own.End()
+			return nil
+		}, proc.WithLabel("sink"))
+		if err := sink.Send(t.Context(), a, wrapperspb.Int64(1)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		ended := e.spans.Ended()
+		handling := span(t, ended, "process google.protobuf.Int64Value", "sink")
+		if got := <-handled; got.SpanID() != handling.SpanContext().SpanID() {
+			t.Fatalf("the message's context has span %v, want the handling span %v", got.SpanID(), handling.SpanContext().SpanID())
+		}
+		i := slices.IndexFunc(ended, func(s sdktrace.ReadOnlySpan) bool { return s.Name() == "own" })
+		if i < 0 || ended[i].Parent().SpanID() != handling.SpanContext().SpanID() {
+			t.Fatalf("the handler's own span is not a child of the handling span: %v", ended)
+		}
+	})
+}
+
 func attr(s sdktrace.ReadOnlySpan, key string) string {
 	for _, a := range s.Attributes() {
 		if string(a.Key) == key {

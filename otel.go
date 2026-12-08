@@ -11,11 +11,12 @@
 // A send's span is a child of the span in the sender's metadata, and the
 // span of handling a message is in what the process's own sends inherit
 // while it handles it, so a trace follows a message across processes and
-// nodes with no context threaded through handlers. Inside a handler,
-// h.Extract(ctx, m.Metadata) is a context whose span is the one handling m,
-// for the handler's own spans (a database call, an HTTP request);
-// h.Inject(ctx) makes the sends made with ctx children of its span, from a
-// node or from a process.
+// nodes with no context threaded through handlers. A message's context,
+// proc.Msg.Context, which braid.services/actor hands its handlers, carries
+// the span handling the message, so the handler's own spans (a database
+// call, an HTTP request) nest under it; h.Extract(ctx, m.Metadata) is that
+// context from a message's metadata. h.Inject(ctx) makes the sends made
+// with ctx children of its span, from a node or from a process.
 //
 // The spans are send <type>, call <type> and process <type>, <type> the
 // message's full protobuf name, and process proc.Down and process
@@ -186,6 +187,7 @@ func (h *Hooks) Hooks() proc.Hooks {
 		OnSpawn: h.onSpawn, OnExit: h.onExit, OnSend: h.onSend, OnReceive: h.onReceive,
 		OnDeadLetter: h.onDeadLetter, OnLinkUp: h.onLinkUp, OnLinkDown: h.onLinkDown,
 		OnMemberUp: h.onMemberUp, OnMemberDown: h.onMemberDown,
+		OnContext: h.Extract,
 	}
 }
 

@@ -4,6 +4,22 @@ Each release says what broke and how to move, what was added, and what was
 fixed. A change to the names of spans, metrics or attributes, or to what
 they count, is a break: dashboards and alerts read them.
 
+## v0.2.1 (unreleased)
+
+The names of spans, metrics and attributes are unchanged.
+
+```sh
+go get braid.services/otel@v0.2.1
+```
+
+### Added
+
+- `Hooks` sets proc's `OnContext` to `Extract`, so a message's context,
+  `Msg.Context`, which braid.services/actor v0.3.0 hands its handlers,
+  carries the span handling the message (I16): a span a handler starts
+  from its `ctx` is that span's child, with no `Extract`.
+- Requires braid.services/proc v0.3.0, which has `OnContext`.
+
 ## v0.2.0 (2026-12-08)
 
 For braid.services/proc v0.2.0, whose `Hooks` is a struct of funcs. The
