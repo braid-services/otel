@@ -16,8 +16,8 @@ A process's handler takes messages from `Receive`, not a
 `context.Context` from a caller, so there is no context to thread a span
 through. proc carries metadata instead: a message's metadata, as
 `OnReceive` returned it, is what the process's own sends inherit while it
-handles the message. `OnReceive` puts the handling span there, and
-`OnSend` takes its parent from there, so a send made while handling a
+handles the message. procotel's `onReceive` puts the handling span
+there, and its `onSend` takes its parent from there, so a send made while handling a
 message is a child of its handling span, on any node, and a handler that
 wants spans of its own takes the handling span from the message with
 `Extract`.
@@ -74,8 +74,11 @@ dashboard beside other libraries' metrics it reads as this project, where
 - **`Hooks`, `New`, `WithMeterProvider`, `WithTracerProvider`,
   `WithPropagator`.** The instrumentation, made once with the providers
   and propagator it uses, the global ones by default, as OpenTelemetry's
-  instrumentation libraries are. `Hooks` embeds proc's `NopHooks`, so a
-  hook proc adds compiles here, a no-op until procotel uses it.
+  instrumentation libraries are. `Hooks.Hooks` returns proc's `Hooks`
+  with a func of its own in each field, which a node's `Config.Hooks`
+  lists beside any other taps. The funcs are unexported: a node calls
+  them, not the application. A hook proc adds later is a field procotel
+  leaves nil until it uses it.
 - **`Extract` and `Inject`.** The trace context crosses processes in
   metadata, and only the hooks know the propagator that wrote it.
   `Extract` reads a message's handling span, for a handler's own spans.

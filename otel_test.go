@@ -99,7 +99,7 @@ func span(t *testing.T, spans []sdktrace.ReadOnlySpan, name, label string) sdktr
 func TestTraceChainsAcrossProcessesAndNodes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := setup(t)
-		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a", "b")
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks.Hooks())}, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
 
 		handlerSpan := make(chan trace.SpanContext, 1)
@@ -191,7 +191,7 @@ func attr(s sdktrace.ReadOnlySpan, key string) string {
 func TestCallSpansAndDuration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := setup(t)
-		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks.Hooks())}, "a")
 		a := c.Node("a")
 		ep, _ := a.Spawn(echo, proc.WithLabel("echo"))
 		_, _ = a.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
@@ -248,7 +248,7 @@ func TestCallSpansAndDuration(t *testing.T) {
 func TestMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := setup(t)
-		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a", "b")
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks.Hooks())}, "a", "b")
 		a := c.Node("a")
 		reg, err := e.hooks.Observe(a)
 		if err != nil {
@@ -341,8 +341,8 @@ func TestMetrics(t *testing.T) {
 		}
 		// Members come and go as the node's Membership says; the test cluster
 		// has none, so the hooks are told as it would.
-		e.hooks.OnMemberUp(proc.Member{Name: "m", Incarnation: 1})
-		e.hooks.OnMemberDown(proc.Member{Name: "m", Incarnation: 1})
+		e.hooks.Hooks().OnMemberUp(proc.Member{Name: "m", Incarnation: 1})
+		e.hooks.Hooks().OnMemberDown(proc.Member{Name: "m", Incarnation: 1})
 		rm = collect(t, e.reader)
 		if up, down := intValue(rm, "braid.members.up", procotel.AttrPeer.String("m")), intValue(rm, "braid.members.down", procotel.AttrPeer.String("m")); up != 1 || down != 1 {
 			t.Errorf("members up = %d, down = %d", up, down)
@@ -664,7 +664,7 @@ func TestLinkCountersNoticeANewLinkAtTheSameInstant(t *testing.T) {
 func TestDownIsTraced(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := setup(t)
-		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks.Hooks())}, "a")
 		a := c.Node("a")
 		ep, _ := a.Spawn(echo)
 		got := make(chan struct{})
@@ -698,7 +698,7 @@ func TestDownIsTraced(t *testing.T) {
 func TestExitedIsTraced(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := setup(t)
-		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks.Hooks())}, "a")
 		a := c.Node("a")
 		ep, _ := a.Spawn(echo)
 		got := make(chan struct{})
@@ -784,7 +784,7 @@ func TestDefaultsUseGlobals(t *testing.T) {
 	otel.SetMeterProvider(noop.NewMeterProvider())
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
 
-	md, done := h.OnSend(proc.SendInfo{Body: wrapperspb.Int64(1)}, nil)
+	md, done := h.Hooks().OnSend(proc.SendInfo{Body: wrapperspb.Int64(1)}, nil)
 	done(nil)
 	if n := len(spans.Ended()); n != 1 {
 		t.Errorf("%d spans with the global tracer provider New saw, want 1", n)
@@ -802,10 +802,10 @@ func TestDefaultsUseGlobals(t *testing.T) {
 func TestHooksCopyMetadata(t *testing.T) {
 	e := setup(t)
 	md := proc.Metadata{"k": "v"}
-	sent, done := e.hooks.OnSend(proc.SendInfo{Body: wrapperspb.Int64(1)}, md)
+	sent, done := e.hooks.Hooks().OnSend(proc.SendInfo{Body: wrapperspb.Int64(1)}, md)
 	done(nil)
 	before := maps.Clone(sent)
-	got, end := e.hooks.OnReceive(proc.ReceiveInfo{Body: wrapperspb.Int64(1)}, sent)
+	got, end := e.hooks.Hooks().OnReceive(proc.ReceiveInfo{Body: wrapperspb.Int64(1)}, sent)
 	end(nil)
 	if !maps.Equal(md, proc.Metadata{"k": "v"}) {
 		t.Errorf("OnSend changed what it was given: %v", md)
@@ -824,7 +824,7 @@ func TestHooksCopyMetadata(t *testing.T) {
 // Guards I13.
 func TestNilBody(t *testing.T) {
 	e := setup(t)
-	_, done := e.hooks.OnSend(proc.SendInfo{}, nil)
+	_, done := e.hooks.Hooks().OnSend(proc.SendInfo{}, nil)
 	done(nil)
 	if s := span(t, e.spans.Ended(), "send ", ""); attr(s, "braid.message.type") != "" {
 		t.Fatalf("%v", s.Attributes())
@@ -838,7 +838,7 @@ func TestNilBody(t *testing.T) {
 func TestInject(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := setup(t)
-		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks.Hooks())}, "a")
 		a := c.Node("a")
 		tracer := e.tp.Tracer("test")
 		var sunk proc.Metadata // what the relay's send carried
@@ -916,7 +916,7 @@ func TestInjectKeepsWhatItDoesNotWrite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		a := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(h)}, "a").Node("a")
+		a := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(h.Hooks())}, "a").Node("a")
 		var sunk proc.Metadata // what the relay's send carried
 		sink, _ := a.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
 			m, err := p.Receive()
@@ -950,7 +950,7 @@ func TestInjectKeepsWhatItDoesNotWrite(t *testing.T) {
 func TestHandlingSpanEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := setup(t)
-		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks.Hooks())}, "a")
 		a := c.Node("a")
 		handled := func(label string) []sdktrace.ReadOnlySpan {
 			var out []sdktrace.ReadOnlySpan
@@ -1148,7 +1148,7 @@ func histCount(rm metricdata.ResourceMetrics, name string, attrs ...attribute.Ke
 // Guards I13.
 func TestDestinationByName(t *testing.T) {
 	e := setup(t)
-	c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks)}, "a")
+	c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks.Hooks())}, "a")
 	a := c.Node("a")
 	_, _ = a.Spawn(echo, proc.WithName("svc"))
 	if _, err := proc.Named[*wrapperspb.Int64Value]("a", "svc").Call[*wrapperspb.Int64Value](t.Context(), a, wrapperspb.Int64(1)); err != nil {

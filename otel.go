@@ -4,7 +4,7 @@
 // label.
 //
 //	h, err := procotel.New()   // global providers and propagator
-//	node, err := proc.NewNode(proc.Config{…, Hooks: h})
+//	node, err := proc.NewNode(proc.Config{…, Hooks: []proc.Hooks{h.Hooks()}})
 //	reg, err := h.Observe(node) // gauges from snapshots
 //	defer reg.Unregister()
 //
@@ -79,10 +79,9 @@ func WithTracerProvider(tp trace.TracerProvider) Option { return func(c *config)
 // WithPropagator carries trace context with p instead of the global propagator.
 func WithPropagator(p propagation.TextMapPropagator) Option { return func(c *config) { c.prop = p } }
 
-// Hooks implements proc.Hooks with OpenTelemetry. Combine it with other
-// hooks through proc.JoinHooks.
+// Hooks records a node's activity with OpenTelemetry, through the hooks
+// that its Hooks method returns.
 type Hooks struct {
-	proc.NopHooks
 	meter  metric.Meter
 	tracer trace.Tracer
 	prop   propagation.TextMapPropagator
@@ -90,8 +89,6 @@ type Hooks struct {
 	sent, received, spawned, exited, deadLetters, linksUp, linksDown, membersUp, membersDown metric.Int64Counter
 	mailboxWait, handling, callDuration                                                      metric.Float64Histogram
 }
-
-var _ proc.Hooks = (*Hooks)(nil)
 
 // New creates the instruments. With no options it uses the global meter and
 // tracer providers and the global propagator as they are when it is called;
@@ -183,9 +180,18 @@ func destination(s proc.SendInfo) string {
 	return s.To.String()
 }
 
-// OnSend starts a producer span for a send, a client span for a call, and
+// Hooks are the hooks that record with h, for a node's Config.Hooks.
+func (h *Hooks) Hooks() proc.Hooks {
+	return proc.Hooks{
+		OnSpawn: h.onSpawn, OnExit: h.onExit, OnSend: h.onSend, OnReceive: h.onReceive,
+		OnDeadLetter: h.onDeadLetter, OnLinkUp: h.onLinkUp, OnLinkDown: h.onLinkDown,
+		OnMemberUp: h.onMemberUp, OnMemberDown: h.onMemberDown,
+	}
+}
+
+// onSend starts a producer span for a send, a client span for a call, and
 // injects it into what leaves.
-func (h *Hooks) OnSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+func (h *Hooks) onSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
 	start := time.Now()
 	label := AttrLabel.String(s.FromLabel)
 	h.sent.Add(context.Background(), 1, metric.WithAttributes(label, AttrCall.Bool(s.Call), AttrRemote.Bool(s.Remote)))
@@ -222,10 +228,10 @@ func (h *Hooks) OnSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.D
 	}
 }
 
-// OnReceive starts the span that covers handling the message, a consumer
+// onReceive starts the span that covers handling the message, a consumer
 // span (a server span for a call) whose parent is the sender's span, and
 // makes it what the process's own sends inherit.
-func (h *Hooks) OnReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+func (h *Hooks) onReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
 	start := time.Now()
 	label := metric.WithAttributes(AttrLabel.String(r.Label))
 	h.received.Add(context.Background(), 1, label)
@@ -267,31 +273,31 @@ func (h *Hooks) OnReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, 
 	}
 }
 
-func (h *Hooks) OnSpawn(p proc.Info) {
+func (h *Hooks) onSpawn(p proc.Info) {
 	h.spawned.Add(context.Background(), 1, metric.WithAttributes(AttrLabel.String(p.Label)))
 }
 
-func (h *Hooks) OnExit(p proc.Info, reason string) {
+func (h *Hooks) onExit(p proc.Info, reason string) {
 	h.exited.Add(context.Background(), 1, metric.WithAttributes(AttrLabel.String(p.Label), AttrReason.String(ReasonClass(reason))))
 }
 
-func (h *Hooks) OnDeadLetter(_, _ proc.PID, body proto.Message, reason string) {
+func (h *Hooks) onDeadLetter(_, _ proc.PID, body proto.Message, reason string) {
 	h.deadLetters.Add(context.Background(), 1, metric.WithAttributes(AttrReason.String(reason), AttrMessageType.String(typeOf(body))))
 }
 
-func (h *Hooks) OnLinkUp(peer proc.NodeID) {
+func (h *Hooks) onLinkUp(peer proc.NodeID) {
 	h.linksUp.Add(context.Background(), 1, metric.WithAttributes(AttrPeer.String(peer.Name)))
 }
 
-func (h *Hooks) OnLinkDown(peer proc.NodeID, _ error) {
+func (h *Hooks) onLinkDown(peer proc.NodeID, _ error) {
 	h.linksDown.Add(context.Background(), 1, metric.WithAttributes(AttrPeer.String(peer.Name)))
 }
 
-func (h *Hooks) OnMemberUp(m proc.Member) {
+func (h *Hooks) onMemberUp(m proc.Member) {
 	h.membersUp.Add(context.Background(), 1, metric.WithAttributes(AttrPeer.String(m.Name)))
 }
 
-func (h *Hooks) OnMemberDown(m proc.Member) {
+func (h *Hooks) onMemberDown(m proc.Member) {
 	h.membersDown.Add(context.Background(), 1, metric.WithAttributes(AttrPeer.String(m.Name)))
 }
 

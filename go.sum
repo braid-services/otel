@@ -1,5 +1,5 @@
-braid.services/proc v0.1.1 h1:aY7FFe15Ki0z4gVNfrqBAOIRKOnVCDw7jJkEELul/Vw=
-braid.services/proc v0.1.1/go.mod h1:obPxtAm5dQwC0JWLKAbhBnnK0596ed+XrTBn/NrRjhs=
+braid.services/proc v0.2.0 h1:ZZSlmSXKP0YweJ1229WImUuB/BgxlovWjWQDogM0rKU=
+braid.services/proc v0.2.0/go.mod h1:obPxtAm5dQwC0JWLKAbhBnnK0596ed+XrTBn/NrRjhs=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
 github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=

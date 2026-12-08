@@ -29,7 +29,7 @@ otel.SetMeterProvider(mp)
 otel.SetTextMapPropagator(propagation.TraceContext{}) // the global one carries nothing until set
 
 hooks, err := procotel.New() // the global providers and propagator
-node, err := proc.NewNode(proc.Config{…, Hooks: hooks})
+node, err := proc.NewNode(proc.Config{…, Hooks: []proc.Hooks{hooks.Hooks()}})
 reg, err := hooks.Observe(node) // gauges read from the node's snapshots
 defer reg.Unregister()
 

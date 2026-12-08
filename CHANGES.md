@@ -4,6 +4,30 @@ Each release says what broke and how to move, what was added, and what was
 fixed. A change to the names of spans, metrics or attributes, or to what
 they count, is a break: dashboards and alerts read them.
 
+## v0.2.0 (2026-12-08)
+
+For braid.services/proc v0.2.0, whose `Hooks` is a struct of funcs. The
+names of spans, metrics and attributes are unchanged.
+
+```sh
+go get braid.services/otel@v0.2.0
+```
+
+### Breaking
+
+- `Hooks` no longer implements proc's `Hooks`: its `Hooks` method returns
+  them, for a node's `Config.Hooks`. Its `OnSend`, `OnReceive` and other
+  hook methods are unexported. To move:
+
+  ```go
+  // before
+  node, err := proc.NewNode(proc.Config{…, Hooks: hooks})
+  // after
+  node, err := proc.NewNode(proc.Config{…, Hooks: []proc.Hooks{hooks.Hooks()}})
+  ```
+
+- Requires braid.services/proc v0.2.0.
+
 ## v0.1.1 (2026-12-06)
 
 ### Changed

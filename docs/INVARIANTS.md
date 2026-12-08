@@ -34,19 +34,19 @@ written or changed then, and fails with the edit.
 
 ## I01 A send's span is the parent of the span that handles the message
 
-`OnSend` starts a span for each send and call, a producer span for a send
+`onSend` starts a span for each send and call, a producer span for a send
 and a client span for a call, and returns a copy of the metadata with its
-context, which is what leaves. `OnReceive` starts the span of handling the
+context, which is what leaves. `onReceive` starts the span of handling the
 message, a consumer span and a server span for a call, from the metadata
 the message arrived with: its parent is the sender's span, in the same
 trace, on another node too.
 
-- **Enforced by:** `OnSend`'s `inject`, `OnReceive`'s `Extract` of the
+- **Enforced by:** `onSend`'s `inject`, `onReceive`'s `Extract` of the
   metadata it is given, and the span kinds each picks
 - **Guards:** TestTraceChainsAcrossProcessesAndNodes,
   TestCallSpansAndDuration
-- **Broken on purpose:** `OnReceive` started its span with no parent:
-  TestTraceChainsAcrossProcessesAndNodes. `OnSend` returned the metadata
+- **Broken on purpose:** `onReceive` started its span with no parent:
+  TestTraceChainsAcrossProcessesAndNodes. `onSend` returned the metadata
   it was given: TestTraceChainsAcrossProcessesAndNodes and 2 others. A
   handling span was internal: TestTraceChainsAcrossProcessesAndNodes; a
   call's handling span a consumer: TestCallSpansAndDuration. A send's span
@@ -55,30 +55,30 @@ trace, on another node too.
 
 ## I02 What a process sends while handling a message is a child of its handling span
 
-`OnReceive` returns a copy of the metadata carrying the handling span,
+`onReceive` returns a copy of the metadata carrying the handling span,
 which proc hands to the process's sends while it handles the message, and
-`OnSend` starts each span from the metadata it is given: a send made while
+`onSend` starts each span from the metadata it is given: a send made while
 handling a message is a child of the handling span. `Extract`, given a
 message's `Metadata`, is a context whose span is the handling span.
 
-- **Enforced by:** `OnReceive`'s `inject`, `OnSend`'s `Extract`, and
+- **Enforced by:** `onReceive`'s `inject`, `onSend`'s `Extract`, and
   `Extract` over the propagator
 - **Guards:** TestTraceChainsAcrossProcessesAndNodes,
   TestHooksCopyMetadata
-- **Broken on purpose:** `OnReceive` returned the metadata it was given:
-  TestTraceChainsAcrossProcessesAndNodes, TestHooksCopyMetadata. `OnSend`
+- **Broken on purpose:** `onReceive` returned the metadata it was given:
+  TestTraceChainsAcrossProcessesAndNodes, TestHooksCopyMetadata. `onSend`
   started its span with no parent, and `Extract` returned its ctx as it
   was: TestTraceChainsAcrossProcessesAndNodes.
 
 ## I03 A handling span ends at the next Receive, or at the exit
 
-`OnReceive`'s `Done`, which proc calls when the process next calls
+`onReceive`'s `Done`, which proc calls when the process next calls
 `Receive` or exits, ends the handling span, and records how long the
 process spent on the message in `braid.process.duration`. An exit that is
 not normal gives the span an error status, its description the reason; a
 `Receive`, or a normal exit, none.
 
-- **Enforced by:** `OnReceive`'s `Done`
+- **Enforced by:** `onReceive`'s `Done`
 - **Guards:** TestHandlingSpanEnds, TestDownIsTraced
 - **Broken on purpose:** the span never ended: TestHandlingSpanEnds and 4
   others. An abnormal exit set no status: TestHandlingSpanEnds,
@@ -92,7 +92,7 @@ as an event, and `error.type`, its class (`ErrorType`). A call, and a call
 only, records its duration in `braid.call.duration`, with `error.type`
 when it failed.
 
-- **Enforced by:** `OnSend`'s `Done`
+- **Enforced by:** `onSend`'s `Done`
 - **Guards:** TestCallSpansAndDuration, TestMetrics
 - **Broken on purpose:** a failed call recorded no error event, set no
   status, or had no `error.type`, on its span or its duration:
@@ -108,7 +108,7 @@ A `Down` or an `Exited` taken from the mailbox has a handling span,
 `braid.exited.pid`). proc measures no wait for it, its `Waited` 0, so
 neither its span nor `braid.mailbox.wait` records one.
 
-- **Enforced by:** `OnReceive`'s cases for `r.Down` and `r.Exited`, and
+- **Enforced by:** `onReceive`'s cases for `r.Down` and `r.Exited`, and
   its default, a message's, which alone records the wait
 - **Guards:** TestDownIsTraced, TestExitedIsTraced
 - **Broken on purpose:** a `Down` was named by its body's type, had no
@@ -230,7 +230,7 @@ their place.
 - **Broken on purpose:** `WithPropagator` was ignored:
   TestTraceChainsAcrossProcessesAndNodes, TestHooksCopyMetadata. `inject`
   read the global propagator at each send: TestDefaultsUseGlobals and 2
-  others; `OnSend` the global tracer provider: TestDefaultsUseGlobals and
+  others; `onSend` the global tracer provider: TestDefaultsUseGlobals and
   4 others.
   `WithTracerProvider` was ignored: TestTraceChainsAcrossProcessesAndNodes
   and 6 others. `WithMeterProvider` was ignored: TestMetrics and 4 others.
@@ -259,7 +259,7 @@ name, else the PID; a message's or a call's handling span, how long it
 waited in the mailbox, `braid.mailbox.wait`. A send with no body, of a nil
 `proto.Message` interface, names no type.
 
-- **Enforced by:** `OnSend`, `OnReceive`, `typeOf`, `destination`
+- **Enforced by:** `onSend`, `onReceive`, `typeOf`, `destination`
 - **Guards:** TestTraceChainsAcrossProcessesAndNodes,
   TestDestinationByName, TestCallSpansAndDuration, TestNilBody
 - **Broken on purpose:** a send to a name named the PID:

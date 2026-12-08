@@ -93,12 +93,13 @@ beside it.
 
 ## Architecture
 
-**The hooks are the instrumentation.** `Hooks` implements proc's `Hooks`:
-`OnSend` starts a producer span for a send, a client span for a call,
-whose parent is the trace context in the sender's metadata, and injects
-it into a copy of that metadata, which is what leaves; its `Done` ends the
-span, and for a call records the call's duration, with `error.type` from
-`ErrorType` on failure. `OnReceive` starts the span of handling the
+**The hooks are the instrumentation.** `Hooks.Hooks` returns proc's
+`Hooks`, each field a method of its own. `onSend` starts a producer
+span for a send, a client span for a call, whose parent is the trace
+context in the sender's metadata, and injects it into a copy of that
+metadata, which is what leaves; its `Done` ends the span, and for a call
+records the call's duration, with `error.type` from `ErrorType` on
+failure. `onReceive` starts the span of handling the
 message, a consumer span (a server span for a call) whose parent is the
 sender's span, and returns metadata carrying it, which proc hands to the
 process's own sends while it handles the message: so they become its
