@@ -4,7 +4,7 @@ Each release says what broke and how to move, what was added, and what was
 fixed. A change to the names of spans, metrics or attributes, or to what
 they count, is a break: dashboards and alerts read them.
 
-## v0.2.1 (unreleased)
+## v0.2.1 (2026-12-09)
 
 The names of spans, metrics and attributes are unchanged.
 
