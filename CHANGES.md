@@ -4,6 +4,26 @@ Each release says what broke and how to move, what was added, and what was
 fixed. A change to the names of spans, metrics or attributes, or to what
 they count, is a break: dashboards and alerts read them.
 
+## v0.4.0 (2026-12-10)
+
+For braid.services/proc v0.4.1, whose wire is v0.4.0's: a cluster moves
+to it all at once. The API and the names of spans, metrics and
+attributes are v0.2.1's. From this release, otel's minor version is
+proc's, and there is no v0.3.
+
+```sh
+go get braid.services/otel@v0.4.0
+```
+
+### Breaking
+
+- Requires braid.services/proc v0.4.1. proc v0.4.0 changed the wire: a
+  node of proc v0.4 and one of an earlier release refuse each other's
+  links. Stop the cluster and start it again on v0.4, or start v0.4
+  nodes as a cluster of their own and move the work to it, as [proc's
+  notes](https://github.com/braid-services/proc/blob/v0.4.0/CHANGES.md#v040-2026-12-10)
+  say.
+
 ## v0.2.1 (2026-12-09)
 
 The names of spans, metrics and attributes are unchanged.
