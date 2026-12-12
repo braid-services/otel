@@ -4,11 +4,15 @@ Each release says what broke and how to move, what was added, and what was
 fixed. A change to the names of spans, metrics or attributes, or to what
 they count, is a break: dashboards and alerts read them.
 
-## Unreleased
+## v0.5.0 (2026-12-12)
 
 For braid.services/proc v0.5.0, whose wire is new: a cluster moves to it
 all at once. The API and the names of spans, metrics and attributes are
-v0.4.0's.
+v0.4.0's, but some count otherwise.
+
+```sh
+go get braid.services/otel@v0.5.0
+```
 
 ### Breaking
 
@@ -26,6 +30,16 @@ v0.4.0's.
   exact; of one that falls behind, the waits read longer for a batch's
   later messages, or shorter by the time spent on those before them, so
   an alert on them may want another threshold.
+- `braid.dead_letters` counts a message or a call to a process of a node's
+  earlier incarnation on the node that sent it, where proc v0.5.0 finds
+  that the process is gone, and no longer on the node it was for. Its
+  reason is `noproc`, as before.
+- A message or a call to a process of a node that has restarted, sent while
+  the link to the node's earlier incarnation is still up, fails on the
+  sending node with proc v0.5.0: its span ends with an error, `error.type`
+  is `noconnection`, as it is in `braid.call.duration` for a call, and no
+  node counts a dead letter. The old node used to count one, `noproc`, and
+  to answer a call with that.
 
 ## v0.4.0 (2026-12-10)
 
