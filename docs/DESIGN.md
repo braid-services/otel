@@ -60,7 +60,9 @@ they apply. `messaging.operation.type` is one the conventions define:
 from a send, a producer span. `messaging.destination.name` is where the
 message went, a name as `{name@node}`, else the PID. What the conventions
 have no attribute for is under `braid.`: the label, the PID, whether the
-target is remote, how long a message waited in the mailbox.
+target is remote, how long a message waited in the mailbox, which is
+`ReceiveInfo.Waited`: the wait of the batch the process took it in, exact
+for the batch's first message.
 
 ## Names say braid
 

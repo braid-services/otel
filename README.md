@@ -64,7 +64,8 @@ same from a message's metadata.
 `braid.label`, `braid.pid` and `braid.message.type`. A send's and a
 call's carry `messaging.destination.name`, a name as `{name@node}` or a
 PID, and `braid.remote`; a message's handling span how long it waited in
-the mailbox, `braid.mailbox.wait`; a `Down`'s or an `Exited`'s the reason,
+the mailbox, `braid.mailbox.wait`, which proc measures for the first of a
+batch and gives to each; a `Down`'s or an `Exited`'s the reason,
 `braid.reason`, and the PID that ended. A send or call that fails ends
 with an error status and `error.type`; a handling span ends with an error
 status when its process exits other than normally.

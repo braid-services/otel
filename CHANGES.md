@@ -4,6 +4,29 @@ Each release says what broke and how to move, what was added, and what was
 fixed. A change to the names of spans, metrics or attributes, or to what
 they count, is a break: dashboards and alerts read them.
 
+## Unreleased
+
+For braid.services/proc v0.5.0, whose wire is new: a cluster moves to it
+all at once. The API and the names of spans, metrics and attributes are
+v0.4.0's.
+
+### Breaking
+
+- Requires braid.services/proc v0.5.0. proc v0.5.0 changed the wire: a
+  node of proc v0.5 and one of an earlier release refuse each other's
+  links. Stop the cluster and start it again on v0.5, or start v0.5
+  nodes as a cluster of their own and move the work to it. [proc's
+  notes](https://github.com/braid-services/proc/blob/v0.5.0/CHANGES.md#v050-2026-12-12)
+  list what else it breaks.
+- `braid.mailbox.wait`, the histogram and the span attribute, is what
+  proc v0.5.0 measures: the wait of the batch a process took the message
+  in, from when the batch's first message was queued until it was taken,
+  and the same for each message of the batch. It was the message's own.
+  A process that keeps up takes one message at a time, whose wait is
+  exact; of one that falls behind, the waits read longer for a batch's
+  later messages, or shorter by the time spent on those before them, so
+  an alert on them may want another threshold.
+
 ## v0.4.0 (2026-12-10)
 
 For braid.services/proc v0.4.1, whose wire is v0.4.0's: a cluster moves

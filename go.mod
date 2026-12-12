@@ -3,7 +3,7 @@ module braid.services/otel
 go 1.27.1
 
 require (
-	braid.services/proc v0.4.3
+	braid.services/proc v0.5.0
 	go.opentelemetry.io/otel v1.46.0
 	go.opentelemetry.io/otel/metric v1.46.0
 	go.opentelemetry.io/otel/sdk v1.46.0
