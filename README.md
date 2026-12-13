@@ -97,6 +97,8 @@ description says what it counts.
 
 ## Documentation
 
+- The guide on braid.services:
+  [OpenTelemetry](https://braid.services/docs/opentelemetry).
 - [pkg.go.dev/braid.services/otel](https://pkg.go.dev/braid.services/otel):
   the API, each identifier with its contract.
 - [docs/DESIGN.md](docs/DESIGN.md): why each part is as it is.
