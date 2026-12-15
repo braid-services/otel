@@ -282,6 +282,20 @@ func TestCallSpansAndDuration(t *testing.T) {
 }
 
 // Guards I04.
+func TestFailedSend(t *testing.T) {
+	e := setup(t)
+	_, done := e.hooks.Hooks().OnSend(proc.SendInfo{Body: wrapperspb.Int64(1)}, nil)
+	done(proc.ErrNoConnection)
+	s := span(t, e.spans.Ended(), "send google.protobuf.Int64Value", "")
+	if s.Status().Code != codes.Error || attr(s, "error.type") != "noconnection" || len(s.Events()) == 0 {
+		t.Fatalf("send status %v, attributes %v, events %v", s.Status(), s.Attributes(), s.Events())
+	}
+	if n := histCount(collect(t, e.reader), "braid.call.duration"); n != 0 {
+		t.Fatalf("failed send recorded %d call durations", n)
+	}
+}
+
+// Guards I04.
 func TestWrongReplyType(t *testing.T) {
 	for _, target := range []string{"a", "b"} {
 		t.Run(target, func(t *testing.T) {

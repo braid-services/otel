@@ -102,11 +102,9 @@ dashboard beside other libraries' metrics it reads as this project, where
   `Extract`'s ctx it agrees with the span, but a new root keeps the older
   trace's `tracestate`, and baggage taken out of ctx still leaves as the
   process inherited it. If that matters, a merge that can
-  remove a key is proc's to give. The carrier they use, proc's metadata
-  as a `propagation.TextMapCarrier`, is not exported: an application that
-  needs it uses these two, or OpenTelemetry's `propagation.MapCarrier`
-  over a fresh `proc.Metadata` it passes to `proc.WithMetadata`, never
-  over `MetadataFrom`'s, which proc may share.
+  remove a key is proc's to give. OpenTelemetry's `propagation.MapCarrier`
+  reads proc's metadata directly. Injection writes through it only to a
+  fresh map, never to metadata proc may share.
 - **`Observe`.** The gauges read from a node's snapshots, which the hooks
   cannot count, and the link counters, whose bookkeeping is easy to get
   wrong. It is apart from `New`, as the hooks are made before the node,

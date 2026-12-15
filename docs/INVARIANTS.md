@@ -10,7 +10,7 @@ share an ID, a `Guards` line is not right above a test, or a section's
 **Guards** item and the tests marked for it differ.
 
 IDs are stable: an invariant that goes keeps its number retired, and a new
-one takes the next.
+one takes the next. I14 (sorted carrier keys) is retired.
 
 The first breaks were made on 2026-12-06, each edit run with `go test -race`
 over the whole suite and undone. Where nothing failed, the test named was
@@ -29,7 +29,6 @@ written or changed then, and fails with the edit.
 - [I11](#i11-new-takes-the-providers-and-the-propagator-once): New takes the providers and the propagator once
 - [I12](#i12-an-instrument-that-cannot-be-made-fails-new-or-observe): An instrument that cannot be made fails New or Observe
 - [I13](#i13-spans-name-what-they-are-about): Spans name what they are about
-- [I14](#i14-the-carrier-is-procs-metadata): The carrier is proc's metadata
 - [I15](#i15-inject-makes-the-sends-made-with-a-ctx-children-of-its-span): Inject makes the sends made with a ctx children of its span
 - [I16](#i16-a-messages-context-carries-the-span-handling-it): A message's context carries the span handling it
 
@@ -97,13 +96,15 @@ only, records its duration in `braid.call.duration`, with `error.type`
 when it failed. Timing starts after injection and stops on entry to
 `Done`. A reply of the wrong type is a failure with `error.type=type`.
 
-- **Enforced by:** proc's reply check before `Done`, `onSend`'s `Done`
-- **Guards:** TestCallSpansAndDuration, TestMetrics, TestWrongReplyType,
-  TestDurationsExcludeSpanProcessing
+- **Enforced by:** proc's reply check before `Done`, `onSend`'s `Done`,
+  `endSend`
+- **Guards:** TestCallSpansAndDuration, TestMetrics, TestFailedSend,
+  TestWrongReplyType, TestDurationsExcludeSpanProcessing
 - **Broken on purpose:** a failed call recorded no error event, set no
   status, or had no `error.type`, on its span or its duration:
-  TestCallSpansAndDuration. A send recorded a call's duration:
-  TestMetrics. A call recorded none: TestCallSpansAndDuration,
+  TestCallSpansAndDuration. A failed send ended its span without an
+  error: TestFailedSend. A send recorded a call's duration: TestMetrics,
+  TestFailedSend. A call recorded none: TestCallSpansAndDuration,
   TestMetrics. proc v0.5.0 checked the reply type after `Done`:
   TestWrongReplyType. The duration included the span processors:
   TestDurationsExcludeSpanProcessing.
@@ -270,7 +271,7 @@ name, else the PID; a message's or a call's handling span, how long it
 waited in the mailbox, `braid.mailbox.wait`. A send with no body, of a nil
 `proto.Message` interface, names no type.
 
-- **Enforced by:** `onSend`, `onReceive`, `typeOf`, `destination`
+- **Enforced by:** `onSend`, `onReceive`, `proto.MessageName`, `destination`
 - **Guards:** TestTraceChainsAcrossProcessesAndNodes,
   TestDestinationByName, TestCallSpansAndDuration, TestNilBody
 - **Broken on purpose:** a send to a name named the PID:
@@ -282,17 +283,6 @@ waited in the mailbox, `braid.mailbox.wait`. A send with no body, of a nil
   `messaging.operation.type=call`, as v0.17.0 did:
   TestCallSpansAndDuration. A nil body panicked: TestNilBody. A message's
   handling span had no wait: TestTraceChainsAcrossProcessesAndNodes.
-
-## I14 The carrier is proc's metadata
-
-`carrier`, unexported, reads and writes proc's metadata as
-OpenTelemetry's propagators read and write a carrier, and lists its keys
-sorted.
-
-- **Enforced by:** `carrier`'s `Get`, `Set` and `Keys`
-- **Guards:** TestCarrier
-- **Broken on purpose:** `Get` read nothing: TestCarrier and 2 others.
-  `Keys` was unsorted: TestCarrier.
 
 ## I15 Inject makes the sends made with a ctx children of its span
 

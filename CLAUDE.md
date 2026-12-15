@@ -13,11 +13,9 @@ frozen: nothing is fixed there.
 The package: `otel.go` (the package doc, `New` and its options, `Hooks`
 and its methods, the span and metric names, `Extract` and `Inject`,
 `ReasonClass`, `ErrorType`), `observe.go` (`Observe`, the gauges and link
-counters read from a node's snapshots), `carrier.go` (`carrier`, proc's
-metadata as OpenTelemetry's carrier, unexported). `otel_test.go` tests it
-from outside, with OpenTelemetry's SDK recording to a
-`tracetest.SpanRecorder` and a `ManualReader` (`setup`), on proc's
-`proctest` clusters; `carrier_internal_test.go` tests the carrier and
+counters read from a node's snapshots). `otel_test.go` tests it from
+outside, with OpenTelemetry's SDK recording to a `tracetest.SpanRecorder`
+and a `ManualReader` (`setup`), on proc's `proctest` clusters;
 `observe_internal_test.go` checks the signals of a new link.
 `docs/DESIGN.md` is why each part is as it is, `CHANGES.md`
 what changed, release by release, `RELEASING.md` how a release is made,
