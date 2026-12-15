@@ -47,16 +47,13 @@ func (h *Hooks) Observe(node *proc.Node) (metric.Registration, error) {
 	totals := map[way]*traffic{}
 	var order []*traffic // first seen first, so the SDK overflows the same series each time
 	return h.meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
-		byLabel := map[string]*agg{}
+		byLabel := map[string]agg{}
 		for _, p := range node.Processes() {
 			a := byLabel[p.Label]
-			if a == nil {
-				a = &agg{}
-				byLabel[p.Label] = a
-			}
 			a.count++
 			a.depth += int64(p.Mailbox.Depth)
 			a.oldest = max(a.oldest, p.Mailbox.OldestAge.Seconds())
+			byLabel[p.Label] = a
 		}
 		for label, a := range byLabel {
 			attrs := metric.WithAttributes(AttrLabel.String(label))

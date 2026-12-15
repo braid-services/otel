@@ -138,7 +138,7 @@ func New(opts ...Option) (*Hooks, error) {
 // Extract returns ctx carrying the trace context in md. With a Msg's
 // Metadata it is the span handling that message.
 func (h *Hooks) Extract(ctx context.Context, md proc.Metadata) context.Context {
-	return h.prop.Extract(ctx, carrier(md))
+	return h.prop.Extract(ctx, propagation.MapCarrier(md))
 }
 
 // Inject returns ctx with what the hooks' propagator writes for it, the
@@ -154,24 +154,15 @@ func (h *Hooks) Inject(ctx context.Context) context.Context {
 	if !trace.SpanContextFromContext(ctx).IsValid() {
 		return ctx
 	}
-	md := proc.Metadata{}
-	h.prop.Inject(ctx, carrier(md))
-	return proc.WithMetadata(ctx, md)
+	return proc.WithMetadata(ctx, h.inject(ctx, nil))
 }
 
 // inject returns a copy of md with the span context of ctx added.
 func (h *Hooks) inject(ctx context.Context, md proc.Metadata) proc.Metadata {
 	out := make(proc.Metadata, len(md)+2) //nomutant:arithmetic-base a capacity hint: a map grows as it needs
 	maps.Copy(out, md)
-	h.prop.Inject(ctx, carrier(out))
+	h.prop.Inject(ctx, propagation.MapCarrier(out))
 	return out
-}
-
-func typeOf(m proto.Message) string {
-	if m == nil {
-		return ""
-	}
-	return string(m.ProtoReflect().Descriptor().FullName())
 }
 
 func destination(s proc.SendInfo) string {
@@ -194,14 +185,14 @@ func (h *Hooks) Hooks() proc.Hooks {
 // onSend starts a producer span for a send, a client span for a call, and
 // injects it into what leaves.
 func (h *Hooks) onSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
-	label := AttrLabel.String(s.FromLabel)
-	h.sent.Add(context.Background(), 1, metric.WithAttributes(label, AttrCall.Bool(s.Call), AttrRemote.Bool(s.Remote)))
+	label, remote := AttrLabel.String(s.FromLabel), AttrRemote.Bool(s.Remote)
+	h.sent.Add(context.Background(), 1, metric.WithAttributes(label, AttrCall.Bool(s.Call), remote))
 
 	op, kind := "send", trace.SpanKindProducer
 	if s.Call {
 		op, kind = "call", trace.SpanKindClient
 	}
-	typ := typeOf(s.Body)
+	typ := string(proto.MessageName(s.Body))
 	ctx, span := h.tracer.Start(h.Extract(context.Background(), md), op+" "+typ,
 		trace.WithSpanKind(kind),
 		trace.WithAttributes(
@@ -209,27 +200,36 @@ func (h *Hooks) onSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.D
 			attribute.String("messaging.operation.type", "send"),
 			attribute.String("messaging.operation.name", op),
 			attribute.String("messaging.destination.name", destination(s)),
-			AttrMessageType.String(typ), label, AttrRemote.Bool(s.Remote),
+			AttrMessageType.String(typ), label, remote,
 			AttrPID.String(s.From.String()),
 		))
 	out := h.inject(ctx, md)
+	if !s.Call {
+		return out, func(err error) { endSend(span, err) }
+	}
 	start := time.Now()
 	return out, func(err error) {
 		elapsed := time.Since(start)
+		failure := endSend(span, err)
+		attrs := []attribute.KeyValue{label, remote}
 		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			span.SetAttributes(AttrErrorType.String(ErrorType(err)))
+			attrs = append(attrs, failure)
 		}
-		span.End()
-		if s.Call {
-			attrs := []attribute.KeyValue{label, AttrRemote.Bool(s.Remote)}
-			if err != nil {
-				attrs = append(attrs, AttrErrorType.String(ErrorType(err)))
-			}
-			h.callDuration.Record(context.Background(), elapsed.Seconds(), metric.WithAttributes(attrs...))
-		}
+		h.callDuration.Record(context.Background(), elapsed.Seconds(), metric.WithAttributes(attrs...))
 	}
+}
+
+// endSend returns the span's error.type for the call duration.
+func endSend(span trace.Span, err error) attribute.KeyValue {
+	var failure attribute.KeyValue
+	if err != nil {
+		failure = AttrErrorType.String(ErrorType(err))
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		span.SetAttributes(failure)
+	}
+	span.End()
+	return failure
 }
 
 // onReceive starts the span that covers handling the message, a consumer
@@ -250,7 +250,7 @@ func (h *Hooks) onReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, 
 		typ = "proc.Exited"
 		about = []attribute.KeyValue{AttrReason.String(r.Exited.Reason), attribute.String("braid.exited.pid", r.Exited.PID.String())}
 	default: // a message or a call, which waited in the mailbox
-		typ = typeOf(r.Body)
+		typ = string(proto.MessageName(r.Body))
 		h.mailboxWait.Record(context.Background(), r.Waited.Seconds(), label)
 		about = []attribute.KeyValue{attribute.Float64("braid.mailbox.wait", r.Waited.Seconds())}
 		if r.Call {
@@ -288,7 +288,8 @@ func (h *Hooks) onExit(p proc.Info, reason string) {
 }
 
 func (h *Hooks) onDeadLetter(_, _ proc.PID, body proto.Message, reason string) {
-	h.deadLetters.Add(context.Background(), 1, metric.WithAttributes(AttrReason.String(reason), AttrMessageType.String(typeOf(body))))
+	typ := string(proto.MessageName(body))
+	h.deadLetters.Add(context.Background(), 1, metric.WithAttributes(AttrReason.String(reason), AttrMessageType.String(typ)))
 }
 
 func (h *Hooks) onLinkUp(peer proc.NodeID) {

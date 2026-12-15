@@ -15,6 +15,9 @@ they count, is a break: dashboards and alerts read them.
   even at the same instant when the peer, session or dial changed. A
   new series no longer pushes an older one into the SDK's overflow.
   This prevents spurious positive or negative deltas on idle links.
+- Custom propagators now receive OpenTelemetry's `propagation.MapCarrier`.
+  Its `Keys` are in no particular order. If order matters, sort the
+  returned slice with `slices.Sort`.
 
 ## v0.5.0 (2026-12-12)
 
