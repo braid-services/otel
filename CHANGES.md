@@ -4,6 +4,18 @@ Each release says what broke and how to move, what was added, and what was
 fixed. A change to the names of spans, metrics or attributes, or to what
 they count, is a break: dashboards and alerts read them.
 
+## Unreleased
+
+- A reply of the wrong type now fails the call span and records
+  `error.type=type` on it and on `braid.call.duration`. This needs
+  [proc's reply check before Done](https://github.com/braid-services/proc/commit/ca25cf5d0ca74a1e2d6de91cf823549076ce09b0).
+- `braid.call.duration` and `braid.process.duration` exclude the work
+  their hooks do to start and end spans.
+- `braid.link.messages` and `braid.link.bytes` count replacement links
+  even at the same instant when the peer, session or dial changed. A
+  new series no longer pushes an older one into the SDK's overflow.
+  This prevents spurious positive or negative deltas on idle links.
+
 ## v0.5.0 (2026-12-12)
 
 For braid.services/proc v0.5.0, whose wire is new: a cluster moves to it
