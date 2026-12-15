@@ -12,7 +12,7 @@ share an ID, a `Guards` line is not right above a test, or a section's
 IDs are stable: an invariant that goes keeps its number retired, and a new
 one takes the next.
 
-The breaks were made on 2026-12-06, each edit run with `go test -race`
+The first breaks were made on 2026-12-06, each edit run with `go test -race`
 over the whole suite and undone. Where nothing failed, the test named was
 written or changed then, and fails with the edit.
 
@@ -75,31 +75,38 @@ message's `Metadata`, is a context whose span is the handling span.
 
 `onReceive`'s `Done`, which proc calls when the process next calls
 `Receive` or exits, ends the handling span, and records how long the
-process spent on the message in `braid.process.duration`. An exit that is
-not normal gives the span an error status, its description the reason; a
-`Receive`, or a normal exit, none.
+process spent on the message in `braid.process.duration`. Timing starts
+after injection and stops on entry to `Done`. An abnormal exit gives the
+span an error status, its description the reason; a `Receive`, or a
+normal exit, none.
 
 - **Enforced by:** `onReceive`'s `Done`
-- **Guards:** TestHandlingSpanEnds, TestDownIsTraced
+- **Guards:** TestHandlingSpanEnds, TestDownIsTraced,
+  TestDurationsExcludeSpanProcessing
 - **Broken on purpose:** the span never ended: TestHandlingSpanEnds and 4
   others. An abnormal exit set no status: TestHandlingSpanEnds,
   TestDownIsTraced. Every span ended with an error status, and
-  `braid.process.duration` was not recorded: TestHandlingSpanEnds.
+  `braid.process.duration` was not recorded: TestHandlingSpanEnds. The
+  duration included the span processors: TestDurationsExcludeSpanProcessing.
 
 ## I04 A failed send or call says how it failed
 
 A send or call that fails ends its span with an error status, the error
 as an event, and `error.type`, its class (`ErrorType`). A call, and a call
 only, records its duration in `braid.call.duration`, with `error.type`
-when it failed.
+when it failed. Timing starts after injection and stops on entry to
+`Done`. A reply of the wrong type is a failure with `error.type=type`.
 
-- **Enforced by:** `onSend`'s `Done`
-- **Guards:** TestCallSpansAndDuration, TestMetrics
+- **Enforced by:** proc's reply check before `Done`, `onSend`'s `Done`
+- **Guards:** TestCallSpansAndDuration, TestMetrics, TestWrongReplyType,
+  TestDurationsExcludeSpanProcessing
 - **Broken on purpose:** a failed call recorded no error event, set no
   status, or had no `error.type`, on its span or its duration:
   TestCallSpansAndDuration. A send recorded a call's duration:
   TestMetrics. A call recorded none: TestCallSpansAndDuration,
-  TestMetrics.
+  TestMetrics. proc v0.5.0 checked the reply type after `Done`:
+  TestWrongReplyType. The duration included the span processors:
+  TestDurationsExcludeSpanProcessing.
 
 ## I05 A Down and an Exited are traced
 
@@ -189,19 +196,20 @@ any of them (`braid.mailbox.oldest`).
 up what each link carried at the collections that saw it: a collection
 with nothing carried since adds nothing, a link that breaks keeps what it
 added, a peer that `Node.Info` lists no more keeps its counters, and a new
-link to the peer adds from 0. A new link is known by when it came up, or,
-come up at the same instant, as in a synctest bubble or on a coarse clock,
-by fewer messages or fewer bytes than the last. A peer backed off from,
-with no link, is skipped: it has no counters of its own, and the peers
-after it are counted.
+link to the peer adds from 0. A new link is known by when it came up,
+the peer's incarnation, the session count, the outbound reconnect count,
+or fewer messages or bytes than the last. A peer backed off from, with no
+link, is skipped: it has no counters of its own, and the peers after it
+are counted. The counters are observed in first-seen order so new series
+do not displace old ones into the SDK's overflow.
 
-- **Enforced by:** `Observe`'s `totals`, keyed by peer and direction,
-  each with the link it counted last and its counts then, and never
-  pruned
+- **Enforced by:** `Observe`'s `totals` and `order`, never pruned, and
+  `traffic.add`
 - **Guards:** TestLinkCountersNeverGoBack,
   TestLinkCountersKeepAPeerNoLongerListed,
   TestLinkCountersSkipAPeerWithNoLink,
-  TestLinkCountersNoticeANewLinkAtTheSameInstant
+  TestLinkCountersNoticeANewLinkAtTheSameInstant, TestLinkChangeSignals,
+  TestLinkCounterOverflow
 - **Broken on purpose:** each collection counted each link from 0:
   TestLinkCountersNeverGoBack, TestLinkCountersSkipAPeerWithNoLink. The
   counters were the current link's counts: TestLinkCountersNeverGoBack,
@@ -210,11 +218,13 @@ after it are counted.
   listed no more was forgotten, as v0.17.0 did:
   TestLinkCountersKeepAPeerNoLongerListed. A new link with more traffic
   than the old was taken for it: TestLinkCountersNeverGoBack. Every link
-  counted as inbound: all four and TestMetrics. A peer backed off from
-  was counted, or ended the count of the links after it:
-  TestLinkCountersSkipAPeerWithNoLink. Fewer messages, or fewer bytes, at
-  the same instant did not make a new link:
-  TestLinkCountersNoticeANewLinkAtTheSameInstant.
+  counted as inbound: the first four and TestMetrics. A peer backed off
+  from was counted, or ended the count of the links after it:
+  TestLinkCountersSkipAPeerWithNoLink. Only the time and falling counts
+  distinguished links: TestLinkCountersNoticeANewLinkAtTheSameInstant,
+  TestLinkChangeSignals. Ignoring any one signal of a new link:
+  TestLinkChangeSignals. Counters were observed in map order:
+  TestLinkCounterOverflow.
 
 ## I11 New takes the providers and the propagator once
 

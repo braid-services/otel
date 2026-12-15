@@ -17,7 +17,8 @@ counters read from a node's snapshots), `carrier.go` (`carrier`, proc's
 metadata as OpenTelemetry's carrier, unexported). `otel_test.go` tests it
 from outside, with OpenTelemetry's SDK recording to a
 `tracetest.SpanRecorder` and a `ManualReader` (`setup`), on proc's
-`proctest` clusters; `carrier_internal_test.go` tests the carrier.
+`proctest` clusters; `carrier_internal_test.go` tests the carrier and
+`observe_internal_test.go` checks the signals of a new link.
 `docs/DESIGN.md` is why each part is as it is, `CHANGES.md`
 what changed, release by release, `RELEASING.md` how a release is made,
 and `docs/INVARIANTS.md` what the package promises and the tests that
@@ -121,7 +122,8 @@ processes, mailbox depth and oldest age by label, and per peer and
 direction the messages and bytes links carried. A link's counts start at
 0 and go when it does, so the callback keeps, per peer and direction, the
 link it counted last and its counts then, and adds what each link carried
-since, and keeps every peer seen: the counters never go back.
+since. It reports each series in first-seen order so a new peer cannot
+displace an old one into the SDK's overflow.
 
 ## Invariants that are easy to break
 
@@ -139,7 +141,8 @@ fails without it. The rules most easily broken:
   a new one is added to the test's list of bounded keys only if it is.
 - The link counters never go back (I10): a link's counts start at 0 and go
   when it does, so `Observe` adds what each link carried since it last saw
-  it, and tells a new link by when it came up or by counts that went back.
+  it, and tells a new link by its time, peer incarnation, session count,
+  outbound reconnect count or counts that went back.
 
 ## Testing strategy
 

@@ -281,6 +281,64 @@ func TestCallSpansAndDuration(t *testing.T) {
 	})
 }
 
+// Guards I04.
+func TestWrongReplyType(t *testing.T) {
+	for _, target := range []string{"a", "b"} {
+		t.Run(target, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := setup(t)
+				c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks.Hooks())}, "a", "b")
+				ep, err := c.Node(target).Spawn(echo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = ep.Call[*wrapperspb.StringValue](t.Context(), c.Node("a"), wrapperspb.Int64(1))
+				if !errors.Is(err, proc.ErrType) {
+					t.Fatalf("call: %v, want ErrType", err)
+				}
+				s := span(t, e.spans.Ended(), "call google.protobuf.Int64Value", "")
+				if s.Status().Code != codes.Error || attr(s, "error.type") != "type" {
+					t.Errorf("call status %v, attributes %v", s.Status(), s.Attributes())
+				}
+				if n := histCount(collect(t, e.reader), "braid.call.duration", procotel.AttrErrorType.String("type")); n != 1 {
+					t.Errorf("%d call durations with error.type=type, want 1", n)
+				}
+			})
+		})
+	}
+}
+
+type slowProcessor struct{ tracetest.SpanRecorder }
+
+func (*slowProcessor) OnStart(context.Context, sdktrace.ReadWriteSpan) { time.Sleep(time.Second) }
+func (*slowProcessor) OnEnd(sdktrace.ReadOnlySpan)                     { time.Sleep(time.Second) }
+
+// Guards I03, I04.
+func TestDurationsExcludeSpanProcessing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := setup(t)
+		e.tp.RegisterSpanProcessor(&slowProcessor{})
+		h := e.hooks.Hooks()
+		_, call := h.OnSend(proc.SendInfo{Call: true}, nil)
+		time.Sleep(7 * time.Millisecond)
+		call(nil)
+		_, handle := h.OnReceive(proc.ReceiveInfo{}, nil)
+		time.Sleep(5 * time.Millisecond)
+		handle(nil)
+
+		rm := collect(t, e.reader)
+		for name, want := range map[string]float64{"braid.call.duration": 0.007, "braid.process.duration": 0.005} {
+			d := find(rm, name).(metricdata.Histogram[float64])
+			if len(d.DataPoints) != 1 || d.DataPoints[0].Count != 1 {
+				t.Fatalf("%s: want one duration, got %v", name, d.DataPoints)
+			}
+			if got := d.DataPoints[0].Sum; got != want {
+				t.Errorf("%s: %g s, want %g s", name, got, want)
+			}
+		}
+	})
+}
+
 // Guards I04, I07, I08, I09, I11.
 func TestMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -637,9 +695,58 @@ func TestLinkCountersSkipAPeerWithNoLink(t *testing.T) {
 	})
 }
 
-// A new link that comes up at the instant the last one did, as in a
-// synctest bubble, whose clock stands still, or on a coarse clock, is known
-// by counts that went back: fewer messages, or fewer bytes.
+// A peer seen later must not displace an earlier one into the SDK's overflow.
+//
+// Guards I10.
+func TestLinkCounterOverflow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := sdkmetric.NewManualReader(sdkmetric.WithTemporalitySelector(sdkmetric.DeltaTemporalitySelector))
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(r), sdkmetric.WithCardinalityLimit(2))
+		h, err := procotel.New(procotel.WithMeterProvider(mp))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := proctest.New(t, "a", "b", "c")
+		a := c.Node("a")
+		reg, err := h.Observe(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = reg.Unregister() }()
+		send := func(peer string, body proto.Message) {
+			t.Helper()
+			remote, err := c.Node(peer).Spawn(anything)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := remote.Send(t.Context(), a, body); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		send("c", wrapperspb.Int64(1))
+		collect(t, r)
+		send("b", wrapperspb.Bytes(make([]byte, 1000))) // sorts before c in Node.Info
+		want, _ := carried(t, a, "b")
+		rm := collect(t, r)
+		overflow := attribute.Bool("otel.metric.overflow", true)
+		if got := intValue(rm, "braid.link.bytes", overflow); got != want.bytes {
+			t.Fatalf("overflow: %d bytes, want b's %d", got, want.bytes)
+		}
+		for range 64 {
+			rm := collect(t, r)
+			for _, name := range []string{"braid.link.messages", "braid.link.bytes"} {
+				for _, p := range find(rm, name).(metricdata.Sum[int64]).DataPoints {
+					if p.Value != 0 {
+						t.Fatalf("%s %v changed by %d without traffic", name, p.Attributes, p.Value)
+					}
+				}
+			}
+		}
+	})
+}
+
+// A new link can come up at the same instant even with higher counts.
 //
 // Guards I10.
 func TestLinkCountersNoticeANewLinkAtTheSameInstant(t *testing.T) {
@@ -648,6 +755,7 @@ func TestLinkCountersNoticeANewLinkAtTheSameInstant(t *testing.T) {
 		name     string
 		old, new []proto.Message
 	}{
+		{"more messages and bytes", []proto.Message{small}, []proto.Message{small, small}},
 		{"fewer messages, more bytes", []proto.Message{small, small, small}, []proto.Message{big}},
 		{"more messages, fewer bytes", []proto.Message{big}, []proto.Message{small, small, small}},
 	}

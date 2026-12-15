@@ -42,17 +42,10 @@ func (h *Hooks) Observe(node *proc.Node) (metric.Registration, error) {
 		count, depth int64
 		oldest       float64
 	}
-	// A link's counts start at 0 and go when it does; the counters add up
-	// what each link carried since the last collection, by peer and
-	// direction, and keep every peer seen, so they never go back.
 	type way struct{ peer, dir string }
-	type traffic struct {
-		link              time.Time // the link counted last, by when it came up
-		messages, bytes   uint64    // its counts then
-		sumMsgs, sumBytes uint64
-	}
 	var mu sync.Mutex
 	totals := map[way]*traffic{}
+	var order []*traffic // first seen first, so the SDK overflows the same series each time
 	return h.meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		byLabel := map[string]*agg{}
 		for _, p := range node.Processes() {
@@ -83,23 +76,41 @@ func (h *Hooks) Observe(node *proc.Node) (metric.Registration, error) {
 			}
 			t := totals[w]
 			if t == nil {
-				t = &traffic{}
+				t = &traffic{attrs: metric.WithAttributes(AttrPeer.String(w.peer), AttrDirection.String(w.dir))}
 				totals[w] = t
+				order = append(order, t)
 			}
-			if !t.link.Equal(l.EstablishedAt) || l.Messages < t.messages || l.Bytes < t.bytes {
-				t.link, t.messages, t.bytes = l.EstablishedAt, 0, 0
-			}
-			t.sumMsgs += l.Messages - t.messages
-			t.sumBytes += l.Bytes - t.bytes
-			t.messages, t.bytes = l.Messages, l.Bytes
+			t.add(l)
 		}
-		for w, t := range totals {
-			attrs := metric.WithAttributes(AttrPeer.String(w.peer), AttrDirection.String(w.dir))
-			o.ObserveInt64(linkMessages, int64(t.sumMsgs), attrs)
-			o.ObserveInt64(linkBytes, int64(t.sumBytes), attrs)
+		for _, t := range order {
+			o.ObserveInt64(linkMessages, int64(t.sumMsgs), t.attrs)
+			o.ObserveInt64(linkBytes, int64(t.sumBytes), t.attrs)
 		}
 		return nil
 	}, processes, depth, oldest, linkMessages, linkBytes)
+}
+
+// traffic accumulates one direction of a peer's traffic across links.
+type traffic struct {
+	attrs             metric.ObserveOption
+	link              linkID
+	messages, bytes   uint64 // the link's counts at the last collection
+	sumMsgs, sumBytes uint64
+}
+
+type linkID struct {
+	established                       time.Time
+	incarnation, sessions, reconnects uint64
+}
+
+func (t *traffic) add(l proc.LinkInfo) {
+	id := linkID{l.EstablishedAt, l.Peer.Incarnation, l.Sessions, l.Reconnects}
+	if id != t.link || l.Messages < t.messages || l.Bytes < t.bytes {
+		t.link, t.messages, t.bytes = id, 0, 0
+	}
+	t.sumMsgs += l.Messages - t.messages
+	t.sumBytes += l.Bytes - t.bytes
+	t.messages, t.bytes = l.Messages, l.Bytes
 }
 
 // gauge makes an int64 gauge, adding its error to errs.

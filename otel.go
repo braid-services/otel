@@ -194,7 +194,6 @@ func (h *Hooks) Hooks() proc.Hooks {
 // onSend starts a producer span for a send, a client span for a call, and
 // injects it into what leaves.
 func (h *Hooks) onSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
-	start := time.Now()
 	label := AttrLabel.String(s.FromLabel)
 	h.sent.Add(context.Background(), 1, metric.WithAttributes(label, AttrCall.Bool(s.Call), AttrRemote.Bool(s.Remote)))
 
@@ -213,7 +212,10 @@ func (h *Hooks) onSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.D
 			AttrMessageType.String(typ), label, AttrRemote.Bool(s.Remote),
 			AttrPID.String(s.From.String()),
 		))
-	return h.inject(ctx, md), func(err error) {
+	out := h.inject(ctx, md)
+	start := time.Now()
+	return out, func(err error) {
+		elapsed := time.Since(start)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -225,7 +227,7 @@ func (h *Hooks) onSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.D
 			if err != nil {
 				attrs = append(attrs, AttrErrorType.String(ErrorType(err)))
 			}
-			h.callDuration.Record(context.Background(), time.Since(start).Seconds(), metric.WithAttributes(attrs...))
+			h.callDuration.Record(context.Background(), elapsed.Seconds(), metric.WithAttributes(attrs...))
 		}
 	}
 }
@@ -234,7 +236,6 @@ func (h *Hooks) onSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.D
 // span (a server span for a call) whose parent is the sender's span, and
 // makes it what the process's own sends inherit.
 func (h *Hooks) onReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
-	start := time.Now()
 	label := metric.WithAttributes(AttrLabel.String(r.Label))
 	h.received.Add(context.Background(), 1, label)
 
@@ -266,12 +267,15 @@ func (h *Hooks) onReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, 
 			AttrPID.String(r.PID.String()),
 		),
 		trace.WithAttributes(about...))
-	return h.inject(ctx, md), func(err error) {
+	out := h.inject(ctx, md)
+	start := time.Now()
+	return out, func(err error) {
+		elapsed := time.Since(start)
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
 		}
 		span.End()
-		h.handling.Record(context.Background(), time.Since(start).Seconds(), label)
+		h.handling.Record(context.Background(), elapsed.Seconds(), label)
 	}
 }
 
