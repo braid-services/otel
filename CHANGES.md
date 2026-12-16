@@ -4,7 +4,20 @@ Each release says what broke and how to move, what was added, and what was
 fixed. A change to the names of spans, metrics or attributes, or to what
 they count, is a break: dashboards and alerts read them.
 
-## Unreleased
+## v0.6.0 (2026-12-16)
+
+The names of spans, metrics and attributes are unchanged. Check alerts
+that depend on call errors, duration or traffic when links are replaced.
+
+Requires [proc v0.6.0](https://github.com/braid-services/proc/releases/tag/v0.6.0).
+Its wire is compatible with v0.5.0, but `proc.Info` now contains a slice.
+Compare individual fields and use `proc.PID` rather than `proc.Info` as a map key.
+
+```sh
+go get braid.services/otel@v0.6.0
+```
+
+### Changed
 
 - A reply of the wrong type now fails the call span and records
   `error.type=type` on it and on `braid.call.duration`. This needs
