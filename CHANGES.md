@@ -4,6 +4,20 @@ Each release says what broke and how to move, what was added, and what was
 fixed. A change to the names of spans, metrics or attributes, or to what
 they count, is a break: dashboards and alerts read them.
 
+## v0.7.0 (2026-12-21)
+
+The API, the names of spans, metrics and attributes, and what they count
+are unchanged. When a process exits with mail still queued, expect dead
+letters and failed calls rather than another handler run.
+
+Requires Go 1.27.5 and [proc v0.7.0](https://github.com/braid-services/proc/releases/tag/v0.7.0).
+`Receive` now reports an exit before queued mail. To finish queued work,
+ask the process to stop with a message rather than calling `Exit`.
+
+```sh
+go get braid.services/otel@v0.7.0
+```
+
 ## v0.6.0 (2026-12-16)
 
 The names of spans, metrics and attributes are unchanged. Check alerts

@@ -14,7 +14,7 @@ metrics keyed by process label, with gauges read from a node's snapshots.
 go get braid.services/otel
 ```
 
-Go 1.27.1 or later, as for proc. procotel needs OpenTelemetry's API; the
+Go 1.27.5 or later. procotel needs OpenTelemetry's API; the
 SDK and the exporters are the application's choice.
 
 **Pre-1.0.** Until 1.0 a minor release may change the API and the names
