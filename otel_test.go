@@ -103,7 +103,7 @@ func TestTraceChainsAcrossProcessesAndNodes(t *testing.T) {
 		a, b := c.Node("a"), c.Node("b")
 
 		handlerSpan := make(chan trace.SpanContext, 1)
-		sink, _ := b.Spawn[*wrapperspb.Int64Value](func(p *proc.Process[*wrapperspb.Int64Value]) error {
+		sink, _ := b.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
 			m, err := p.Receive()
 			if err != nil {
 				return err
@@ -112,7 +112,7 @@ func TestTraceChainsAcrossProcessesAndNodes(t *testing.T) {
 			handlerSpan <- trace.SpanContextFromContext(e.hooks.Extract(t.Context(), m.Metadata))
 			return nil
 		}, proc.WithLabel("sink"))
-		relay, _ := a.Spawn[*wrapperspb.Int64Value](func(p *proc.Process[*wrapperspb.Int64Value]) error {
+		relay, _ := a.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
 			m, err := p.Receive()
 			if err != nil {
 				return err
@@ -231,7 +231,7 @@ func TestCallSpansAndDuration(t *testing.T) {
 		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(e.hooks.Hooks())}, "a")
 		a := c.Node("a")
 		ep, _ := a.Spawn(echo, proc.WithLabel("echo"))
-		_, _ = a.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
+		_, _ = a.Spawn(func(p *proc.Process[proto.Message]) error {
 			if _, err := ep.Call[*wrapperspb.Int64Value](t.Context(), p, wrapperspb.Int64(1)); err != nil {
 				return err
 			}
@@ -827,7 +827,7 @@ func TestDownIsTraced(t *testing.T) {
 		a := c.Node("a")
 		ep, _ := a.Spawn(echo)
 		got := make(chan struct{})
-		_, _ = a.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
+		_, _ = a.Spawn(func(p *proc.Process[proto.Message]) error {
 			p.Monitor(ep)
 			_ = p.Exit(ep, "stop")
 			if _, err := p.Receive(); err != nil {
@@ -861,7 +861,7 @@ func TestExitedIsTraced(t *testing.T) {
 		a := c.Node("a")
 		ep, _ := a.Spawn(echo)
 		got := make(chan struct{})
-		_, _ = a.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
+		_, _ = a.Spawn(func(p *proc.Process[proto.Message]) error {
 			p.SetTrapExit(true)
 			p.Link(ep)
 			_ = p.Exit(ep, "stop")
